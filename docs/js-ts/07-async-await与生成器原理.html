@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="await 背后是生成器协程与自动执行器。从 iterator 协议、手写 co 库，到 Babel 的 _asyncToGenerator 编译产物，三层递进还原 async 函数的全部语义，并给出错误处理与并发的正确姿势。">
+<title>JS·TS 深入系列 07：async/await 与生成器原理 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 07：async/await 与生成器原理</div>
+  <div class="article-head">
+    <span class="badge blue">进阶</span>
+    <h1>JS·TS 深入系列 07：async/await 与生成器原理</h1>
+    <p class="digest">await 背后是生成器协程与自动执行器。从 iterator 协议、手写 co 库，到 Babel 的 _asyncToGenerator 编译产物，三层递进还原 async 函数的全部语义，并给出错误处理与并发的正确姿势。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-await-到底-等-了什么">开场：await 到底「等」了什么</a><a href="#一-生成器-可以暂停的函数">一、生成器：可以暂停的函数</a><a href="#二-手写-co-三十行的自动执行器">二、手写 co：三十行的自动执行器</a><a href="#三-还原编译产物-_asynctogenerator">三、还原编译产物：_asyncToGenerator</a><a href="#四-错误处理与并发的正确姿势">四、错误处理与并发的正确姿势</a><a href="#五-面试高频">五、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-await-到底-等-了什么">开场：await 到底「等」了什么</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">async function load() {
+  const user = await getUser()      // 看起来像同步代码
+  const orders = await getOrders(user)
+  return orders[0]
+}</code></pre></div>
+<p><code class="inline">async/await</code> 让异步代码「看起来同步」，但引擎里它是一台<strong>可控暂停的机器</strong>：函数执行到 <code class="inline">await</code> 处交出控制权，等 promise 定型后再从暂停点<strong>带着结果恢复执行</strong>。这个能力不是 async 发明的，而是 <strong>generator（生成器）</strong> 提供的——async 函数 = generator + 自动执行器 + Promise 语义。</p>
+<p>本篇按三层递进：生成器原理 → 手写 co → 编译产物还原。</p>
+<h2 id="一-生成器-可以暂停的函数">一、生成器：可以暂停的函数</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function* gen() {
+  console.log('start')
+  const x = yield 1            // 暂停点 ①，向内传 1
+  console.log('got', x)
+  const y = yield 2            // 暂停点 ②
+  console.log('got', y)
+  return 'done'
+}
+
+const it = gen()        // 不执行任何代码！只创建迭代器
+it.next()               // 打印 start，返回 { value: 1, done: false }
+it.next('A')            // 打印 got A，返回 { value: 2, done: false }
+it.next('B')            // 打印 got B，返回 { value: 'done', done: true }</code></pre></div>
+<p>三个关键认知：</p>
+<ol>
+<li><strong>调用生成器函数不执行代码</strong>，只返回迭代器（实现迭代器协议：<code class="inline">next</code> 返回 <code class="inline">{ value, done }</code>）；</li>
+<li><strong><code class="inline">yield</code> 是双向通道</strong>：向外抛出值（<code class="inline">value</code>），<code class="inline">next(arg)</code> 的参数从暂停点<strong>向内注入</strong>（成为 <code class="inline">yield</code> 表达式的值）——这就是协程通信的基础；</li>
+<li><strong>控制权在调用方手里</strong>：<code class="inline">next</code> 不被调用，函数体就停在 <code class="inline">yield</code> 处——这叫<strong>协作式调度</strong>。</li>
+</ol>
+<p><img src="../assets/images/07-generator.png" alt="生成器的暂停与恢复控制流" loading="lazy"></p>
+<h2 id="二-手写-co-三十行的自动执行器">二、手写 co：三十行的自动执行器</h2>
+<p>生成器解决了「暂停/恢复」，但没有解决「await 一个异步结果后自动继续」。2013 年 tj/co 给出答案——递归调用 <code class="inline">next</code>：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function co(genFn) {
+  return new Promise((resolve, reject) =&gt; {
+    const gen = genFn()                       // 生成器函数 → 迭代器
+
+    function next(lastValue) {
+      let step
+      try {
+        step = gen.next(lastValue)            // 唤醒生成器，注入上一步的结果
+      } catch (e) { return reject(e) }
+      if (step.done) return resolve(step.value)    // 生成器结束 → 整体成功
+
+      // 把 yield 的值标准化为 promise，定型后自动继续
+      Promise.resolve(step.value)
+        .then(v =&gt; next(v), e =&gt; gen.throw(e))     // 失败 → throw 注入生成器
+    }
+    next()
+  })
+}
+
+// 用法（2015 年流行的写法，await 出现前最后的优雅）
+co(function* () {
+  const user = yield getUser()          // 等价于今天的 await getUser()
+  const orders = yield getOrders(user)
+  return orders[0]
+})</code></pre></div>
+<p>两个设计点值得品味：</p>
+<ul>
+<li><code class="inline">gen.throw(e)</code>：promise 失败时<strong>向生成器内部抛异常</strong>，生成器里的 <code class="inline">try/catch</code> 捕获——async 函数里 <code class="inline">try { await ... } catch</code> 能工作的根源；</li>
+<li>失败时没有调用 <code class="inline">reject</code> 而是 <code class="inline">gen.throw</code>，把错误处理权<strong>交还给用户代码</strong>，co 层只兜底。</li>
+</ul>
+<blockquote>原版 co 还支持 thunk、数组、对象的 yield（源码约 200 行，核心就是上面这 20 行的调度循环）。</blockquote>
+<h2 id="三-还原编译产物-_asynctogenerator">三、还原编译产物：_asyncToGenerator</h2>
+<p>今天的 Babel / TypeScript 把 async 降级为 ES5 时，用的就是「co 思想」。看这段：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">async function load() {
+  const user = await getUser()
+  return user.name
+}</code></pre></div>
+<p>编译产物（Babel 的 helper <code class="inline">_asyncToGenerator</code>，节选主干并简化）：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function asyncToGenerator(genFn) {
+  return function () {
+    const gen = genFn.apply(this, arguments)
+    return new Promise((resolve, reject) =&gt; {
+      function step(key, arg) {
+        let info
+        try {
+          info = gen[key](arg)              // key 为 'next' 或 'throw'
+        } catch (e) { return reject(e) }
+        if (info.done) return resolve(info.value)
+        Promise.resolve(info.value)
+          .then(v =&gt; step('next', v), e =&gt; step('throw', e))
+      }
+      step('next')                          // 启动
+    })
+  }
+}</code></pre></div>
+<p>与 co 一字不差的核心：<strong>async 函数在低版本下就是一个被自动执行器包裹的生成器</strong>。<code class="inline">await</code> 编译为 <code class="inline">yield</code>，错误注入用 <code class="inline">throw</code>，返回值被装进一个外层 Promise。所以两条结论自然成立：</p>
+<ul>
+<li><strong>async 函数总是返回 Promise</strong>（哪怕 <code class="inline">return 1</code>）；</li>
+<li><strong><code class="inline">await</code> 非 promise 值时</strong>（如 <code class="inline">await 42</code>），该值被 <code class="inline">Promise.resolve</code> 包装，依然走一次微任务。</li>
+</ul>
+<h2 id="四-错误处理与并发的正确姿势">四、错误处理与并发的正确姿势</h2>
+<p><strong>错误处理三条路</strong>：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// ① try/catch —— co 的 gen.throw 让它成立
+try { await risky() } catch (e) { handle(e) }
+
+// ② Go 风格 —— await 正常返回，错误以值形式处理
+const [err, data] = await to(risky())
+
+// ③ 全局兜底 —— 无人处理的拒绝
+window.addEventListener('unhandledrejection', e =&gt; report(e.reason))</code></pre></div>
+<p><strong>并发陷阱（面试重灾区）</strong>：连续 <code class="inline">await</code> 是<strong>串行</strong>的，无依赖时浪费一倍时间：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 串行：总耗时 ≈ t1 + t2
+const a = await fetchA()
+const b = await fetchB()
+
+// 并行：总耗时 ≈ max(t1, t2)
+const [a, b] = await Promise.all([fetchA(), fetchB()])</code></pre></div>
+<p>区分两种场景：<strong>逻辑上必须先后</strong>（b 依赖 a）用串行；<strong>仅顺序书写但无依赖</strong>改 <code class="inline">Promise.all</code>。for 循环里 <code class="inline">await</code> 同理——批量任务改 <code class="inline">all</code> 或 <code class="inline">allSettled</code>，需要限流时用队列分批。</p>
+<h2 id="五-面试高频">五、面试高频</h2>
+<p><strong>Q1：async/await 的本质是什么？</strong> 生成器（暂停/恢复/双向通信）+ 自动执行器（递归 next）+ Promise 标准化。<code class="inline">_asyncToGenerator</code> 编译产物三十行可完整还原。</p>
+<p><strong>Q2：await 之后的代码在哪个任务里执行？</strong> <code class="inline">await promise</code> 的延续（continuation）在微任务中执行；即使 await 的是普通值，也经过 Promise.resolve 包装走微任务。所以 async 函数体内的同步段先行执行，首个 await 之前的部分是同步的。</p>
+<p><strong>Q3：co 里 gen.throw 起什么作用？</strong> 把异步失败注入生成器内部，让用户代码的 try/catch 能捕获——这就是 async 函数里 try/catch 能接住 await 错误的原理。</p>
+<p><strong>Q4：多个 await 一定是并发吗？</strong> 不是，逐行 await 是串行链；并行用 Promise.all 聚合。输出顺序题中「await 前的代码同步执行、await 后的代码在微任务」是高频考点。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>生成器提供「暂停 + 恢复 + 双向通信」，是协程的 JS 实现；</li>
+<li>co 与 <code class="inline">_asyncToGenerator</code> 是同一个思想的两次亮相：递归 next + Promise 标准化 + throw 注入；</li>
+<li>async 函数总返回 Promise；await 前同步、await 后微任务；</li>
+<li>并发优化是工程上的高频失分点：无依赖不串行。</li>
+</ul>
+<p>下一篇：<strong>手写高频工具函数</strong>。防抖节流、深拷贝、柯里化、compose、EventEmitter——面试手写题的「五虎将」一次打包。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：async/await 输出题</h2><a class="demo-open" href="../demos/07-async.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/07-async.html" title="交互 Demo：async/await 输出题" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../js-ts/06-手写Promise源码.html">← JS·TS 深入系列 06：手写 Promise 源码</a>
+    <a class="next" href="../js-ts/08-手写高频工具函数.html">JS·TS 深入系列 08：手写高频工具函数 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

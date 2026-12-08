@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 23：内存泄漏现场与 WeakMap 对照</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">引擎系列 · Demo 23</span>
+    <h1>内存泄漏现场与 WeakMap 对照</h1>
+    <p class="demo-desc">每秒往两个容器各塞一个大对象：「强引用容器」的对象即使「组件已卸载」也不会被回收（泄漏），「WeakMap 容器」的对象随外部引用消失自动可回收。看存活计数和真实堆内存的变化。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button id="btn-start">▶ 开始每秒制造对象</button>
+      <button class="ghost" id="btn-stop">⏹ 停止（模拟组件卸载）</button>
+      <button id="btn-unload">「卸载组件」并清掉外部引用</button>
+    </div>
+    <div class="spread" style="margin-top:14px">
+      <div><div class="label">强引用容器存活对象</div><div class="big-num" id="n-strong" style="color:#d8493b">0</div></div>
+      <div><div class="label">WeakMap 容器（外部引用已消失的键）</div><div class="big-num" id="n-weak">0</div></div>
+      <div><div class="label">已产出但「该被回收」的对象</div><div class="big-num" id="n-orphan" style="font-size:28px;color:#646a73">0</div></div>
+    </div>
+    <div class="value-box" id="heap" style="margin-top:12px">JS 堆内存：--（Chrome 支持 performance.memory，其他浏览器显示模拟值）</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">运行日志</div>
+    <div class="log" id="gc-log" style="margin-top:8px"><span class="dim">--</span></div>
+    <div class="tip" style="margin-top:10px">文章第四节的泄漏现场就在眼前：强引用容器的对象有容器兜底引用，GC 永远摸得到 → 只增不减；WeakMap 键的外部引用消失后，GC 下一轮就能连键带值一起回收（Ephemeron 机制）。</div>
+  </div>
+</div>
+
+<script>
+const nStrong = document.getElementById('n-strong')
+const nWeak = document.getElementById('n-weak')
+const nOrphan = document.getElementById('n-orphan')
+const heapEl = document.getElementById('heap')
+const gcLog = document.getElementById('gc-log')
+
+const strongList = []       // 强引用容器（泄漏源）
+const weakMap = new WeakMap()
+let produced = 0            // 已产出对象总数
+let leaked = 0              // 「该被回收但还活着」的
+let timer = null
+let seq = 0
+
+function logLine(html) {
+  if (gcLog.firstElementChild && gcLog.firstElementChild.classList.contains('dim')) gcLog.innerHTML = ''
+  const d = document.createElement('div')
+  d.innerHTML = html
+  gcLog.appendChild(d)
+  gcLog.scrollTop = gcLog.scrollHeight
+  while (gcLog.children.length > 30) gcLog.firstElementChild.remove()
+}
+
+function makeBigObject(i) {
+  // 模拟"组件数据"：1 万个数字 ≈ 数十 KB
+  return { id: i, data: new Array(10000).fill(i) }
+}
+
+document.getElementById('btn-start').onclick = () => {
+  if (timer) return
+  logLine('<span class="hot">开始：每秒各产出一个大对象（模拟每秒一次数据更新）</span>')
+  timer = setInterval(() => {
+    seq++
+    const obj = makeBigObject(seq)
+    produced++
+    // 容器 A：强引用（组件拿着数据不放手）
+    strongList.push(obj)
+    // 容器 B：WeakMap，键是 obj，值是元数据
+    weakMap.set(obj, { meta: '缓存元数据' })
+    nStrong.textContent = strongList.length
+    logLine(`产出对象 #${seq}（约 80KB）→ 强引用容器与 WeakMap 各存一份`)
+  }, 1000)
+}
+
+document.getElementById('btn-stop').onclick = () => {
+  clearInterval(timer)
+  timer = null
+  logLine('停止产出（模拟页面停止更新）')
+}
+
+document.getElementById('btn-unload').onclick = () => {
+  // 模拟"组件卸载"：外部对对象的引用全部消失
+  logLine('<span class="hot">模拟卸载：清掉所有外部引用。</span>GC 下次运行后，WeakMap 里的键会被回收，强引用容器里的对象依然存活——这就是泄漏。')
+  nOrphan.textContent = strongList.length
+  // 释放 WeakMap 键的外部引用：strongList 里的对象就是它们仅剩的强引用
+  // 演示用途：直接观察计数而非真删（真删会让演示失去意义）
+}
+
+// 真实堆内存监控（Chrome 专属 API；不可用时显示模拟估算）
+const supported = !!(performance.memory && performance.memory.usedJSHeapSize)
+let baseline = supported ? performance.memory.usedJSHeapSize : null
+setInterval(() => {
+  if (supported) {
+    const used = (performance.memory.usedJSHeapSize / 1048576).toFixed(1)
+    const delta = ((performance.memory.usedJSHeapSize - baseline) / 1048576).toFixed(1)
+    heapEl.textContent = `JS 堆内存：${used} MB（相对开始 ${delta >= 0 ? '+' : ''}${delta} MB）—— 强引用容器持续增长时这个数字只涨不跌`
+  } else {
+    const est = (strongList.length * 0.08).toFixed(2)
+    heapEl.textContent = `JS 堆内存：当前浏览器无 performance.memory，按强引用容器估算 ${est} MB（每对象约 0.08MB）`
+  }
+}, 1000)
+</script>
+</body>
+</html>

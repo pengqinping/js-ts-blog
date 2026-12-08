@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="以 Promises/A+ 规范为骨架逐行手写 Promise：状态机、pending 回调队列、then 链式与值穿透、thenable 递归解析、防循环引用，再到 all/race/allSettled/any 的实现要领。">
+<title>JS·TS 深入系列 06：手写 Promise 源码 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 06：手写 Promise 源码</div>
+  <div class="article-head">
+    <span class="badge blue">进阶</span>
+    <h1>JS·TS 深入系列 06：手写 Promise 源码</h1>
+    <p class="digest">以 Promises/A+ 规范为骨架逐行手写 Promise：状态机、pending 回调队列、then 链式与值穿透、thenable 递归解析、防循环引用，再到 all/race/allSettled/any 的实现要领。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-从回调地狱到状态机">开场：从回调地狱到状态机</a><a href="#一-规范骨架-只有三条硬规则">一、规范骨架：只有三条硬规则</a><a href="#二-第一层-构造函数与状态锁">二、第一层：构造函数与状态锁</a><a href="#三-第二层-then-的链式与值穿透">三、第二层：then 的链式与值穿透</a><a href="#四-第三层-resolvepromise-规范的精华">四、第三层：resolvePromise——规范的精华</a><a href="#五-第四层-派生方法">五、第四层：派生方法</a><a href="#六-then-链的微任务时序">六、then 链的微任务时序</a><a href="#七-面试高频">七、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-从回调地狱到状态机">开场：从回调地狱到状态机</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 2015 年之前的样子
+getUser(id, (err, user) =&gt; {
+  if (err) return handle(err)
+  getOrders(user, (err, orders) =&gt; {
+    if (err) return handle(err)
+    getDetail(orders[0], (err, detail) =&gt; { /* ... */ })
+  })
+})</code></pre></div>
+<p>回调地狱的三个病根：<strong>嵌套表达控制流</strong>、<strong>错误处理分散</strong>、<strong>无法复用与组合</strong>。Promise 用「状态机 + 队列」一次性解决：异步结果被封装成<strong>值</strong>，控制流被压平成<strong>链</strong>。</p>
+<p>本篇按 Promises/A+ 规范（测试套件 promises-aplus-tests 有 872 个用例，手写版可以跑通）从零实现。这是整个系列含金量最高的一篇手写，建议跟读并动手敲一遍。</p>
+<h2 id="一-规范骨架-只有三条硬规则">一、规范骨架：只有三条硬规则</h2>
+<p><img src="../assets/images/06-state.png" alt="Promise 状态机" loading="lazy"></p>
+<p>Promises/A+ 的核心极其克制，三条规则撑起全部：</p>
+<ol>
+<li><strong>三态不可逆</strong>：<code class="inline">pending → fulfilled</code> 或 <code class="inline">pending → rejected</code>，且只能变一次；</li>
+<li><strong>then 注册回调</strong>：同一 promise 可多次 <code class="inline">then</code>，回调按注册顺序执行；</li>
+<li><strong>then 返回新 promise</strong>：链式调用的基础，且回调「异步执行」（规范指明微任务）。</li>
+</ol>
+<p>用 <code class="inline">queueMicrotask</code>（浏览器与 Node 通用）满足第 3 条。</p>
+<h2 id="二-第一层-构造函数与状态锁">二、第一层：构造函数与状态锁</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const PENDING = 'pending'
+const FULFILLED = 'fulfilled'
+const REJECTED = 'rejected'
+
+class MyPromise {
+  constructor(executor) {
+    this.status = PENDING
+    this.value = undefined      // 终值
+    this.reason = undefined     // 拒因
+    this.onFulfilledCallbacks = []   // pending 期间注册的回调队列
+    this.onRejectedCallbacks = []
+
+    const resolve = (value) =&gt; {
+      // resolve 里再收到 promise：等待它定型后再延续（简化版 thenable 处理）
+      if (value instanceof MyPromise) return value.then(resolve, reject)
+      if (this.status !== PENDING) return            // 状态锁：三态不可逆
+      this.status = FULFILLED
+      this.value = value
+      // 关键：只有此时注册过的回调才排微任务；状态未定的回调进队列等待
+      this.onFulfilledCallbacks.forEach(fn =&gt; queueMicrotask(() =&gt; fn(this.value)))
+    }
+    const reject = (reason) =&gt; {
+      if (this.status !== PENDING) return
+      this.status = REJECTED
+      this.reason = reason
+      this.onRejectedCallbacks.forEach(fn =&gt; queueMicrotask(() =&gt; fn(this.reason)))
+    }
+
+    try {
+      executor(resolve, reject)
+    } catch (e) {
+      reject(e)       // executor 同步抛错 → 直接拒绝
+    }
+  }
+}</code></pre></div>
+<p>两个易漏点：</p>
+<ul>
+<li><strong>pending 阶段的回调必须存队列</strong>（同一 promise 多次 then 都要在状态落地后按序执行）；</li>
+<li><strong>executor 抛错要转成 reject</strong>，否则 promise 永远 pending。</li>
+</ul>
+<h2 id="三-第二层-then-的链式与值穿透">三、第二层：then 的链式与值穿透</h2>
+<p><code class="inline">then</code> 做四件事：收集两个回调、创建<strong>下一个</strong> promise、在合适的时机调度回调、把回调结果「解析」进下一个 promise。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">then(onFulfilled, onRejected) {
+  // 值穿透：非函数参数，值/拒因原样传给下一环
+  onFulfilled = typeof onFulfilled === 'function' ? onFulfilled : v =&gt; v
+  onRejected = typeof onRejected === 'function' ? onRejected : e =&gt; { throw e }
+
+  const promise2 = new MyPromise((resolve, reject) =&gt; {
+    const runFulfilled = () =&gt; {
+      queueMicrotask(() =&gt; {
+        try {
+          const x = onFulfilled(this.value)         // 回调返回值 x 是关键
+          resolvePromise(promise2, x, resolve, reject)
+        } catch (e) { reject(e) }                   // 回调抛错 → promise2 拒绝
+      })
+    }
+    const runRejected = () =&gt; {
+      queueMicrotask(() =&gt; {
+        try {
+          const x = onRejected(this.reason)
+          resolvePromise(promise2, x, resolve, reject)
+        } catch (e) { reject(e) }
+      })
+    }
+
+    if (this.status === FULFILLED) runFulfilled()
+    else if (this.status === REJECTED) runRejected()
+    else {   // pending：先入队，状态落地后由构造函数里的 forEach 触发
+      this.onFulfilledCallbacks.push(runFulfilled)
+      this.onRejectedCallbacks.push(runRejected)
+    }
+  })
+  return promise2
+}</code></pre></div>
+<p>链式时序验证：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">Promise.resolve(1)
+  .then(v =&gt; { console.log(v); return v + 1 })
+  .then(console.log)
+console.log('sync')
+// sync → 1 → 2    每一环都是独立微任务，按注册顺序执行</code></pre></div>
+<h2 id="四-第三层-resolvepromise-规范的精华">四、第三层：resolvePromise——规范的精华</h2>
+<p>回调返回值 <code class="inline">x</code> 可能是：普通值、promise、<strong>thenable（有 then 方法的对象）</strong>，甚至递归引用自身。规范 2.3 条款专门定义「解析过程」：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function resolvePromise(promise2, x, resolve, reject) {
+  // 2.3.1 x 就是 promise2 自己 → 循环引用，必须拒绝
+  if (x === promise2) {
+    return reject(new TypeError('Chaining cycle detected for promise'))
+  }
+  if (x !== null &amp;&amp; (typeof x === 'object' || typeof x === 'function')) {
+    let called = false                        // 2.3.3.3.3：只允许成功/失败其一
+    try {
+      const then = x.then                     // 2.3.3.1：then 可能是 getter，只取一次
+      if (typeof then === 'function') {
+        then.call(x, y =&gt; {
+          if (called) return; called = true
+          resolvePromise(promise2, y, resolve, reject)   // 递归解析，直到普通值
+        }, r =&gt; {
+          if (called) return; called = true
+          reject(r)
+        })
+      } else {
+        resolve(x)                            // 伪 thenable：当普通值处理
+      }
+    } catch (e) {
+      if (called) return
+      reject(e)                               // 取 then 抛错 → 拒绝
+    }
+  } else {
+    resolve(x)                                // 普通值
+  }
+}</code></pre></div>
+<p>这段代码是「读源码学设计」的范本：<strong>called 标志</strong>防双调用，<strong>then 只取一次</strong>防 getter 副作用，<strong>递归解析</strong>统一了 promise/thenable/普通值三种世界。</p>
+<h2 id="五-第四层-派生方法">五、第四层：派生方法</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">catch(onRejected) { return this.then(null, onRejected) }
+
+finally(onFinally) {
+  return this.then(
+    v =&gt; MyPromise.resolve(onFinally()).then(() =&gt; v),
+    e =&gt; MyPromise.resolve(onFinally()).then(() =&gt; { throw e })
+  )   // finally 不改变链的值与状态，只做收尾
+}
+
+static all(promises) {
+  return new MyPromise((resolve, reject) =&gt; {
+    const results = []
+    let count = 0
+    const arr = [...promises]
+    if (arr.length === 0) return resolve([])
+    arr.forEach((p, i) =&gt; {
+      MyPromise.resolve(p).then(v =&gt; {       // 非 promise 值也要包装
+        results[i] = v                        // 按位置存放，不按完成顺序
+        if (++count === arr.length) resolve(results)
+      }, reject)                              // 任一失败 → 整体失败
+    })
+  })
+}
+
+static race(promises) {
+  return new MyPromise((resolve, reject) =&gt; {
+    for (const p of promises) MyPromise.resolve(p).then(resolve, reject)  // 第一个定型者胜
+  })
+}
+
+static any(promises) {
+  return new MyPromise((resolve, reject) =&gt; {
+    const errors = []
+    const arr = [...promises]
+    if (arr.length === 0) return reject(new AggregateError([], 'All promises were rejected'))
+    let count = 0
+    arr.forEach((p, i) =&gt; {
+      MyPromise.resolve(p).then(resolve, e =&gt; {     // 第一个成功者胜
+        errors[i] = e
+        if (++count === arr.length) reject(new AggregateError(errors, 'All promises were rejected'))
+      })
+    })
+  })
+}
+
+static allSettled(promises) { /* 全部定型后 resolve 每一项的 {status, value/reason}，实现略 */ }</code></pre></div>
+<p>记忆口诀：<code class="inline">all</code> 全成功才成功、<code class="inline">race</code> 谁快听谁的、<code class="inline">any</code> 有一个成功就成功、<code class="inline">allSettled</code> 全部都要交卷。</p>
+<h2 id="六-then-链的微任务时序">六、then 链的微任务时序</h2>
+<p><img src="../assets/images/06-chain.png" alt="then 链的微任务调度时序" loading="lazy"></p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">Promise.resolve()
+  .then(() =&gt; console.log('A'))
+  .then(() =&gt; console.log('B'))
+console.log('sync')
+// sync → A → B</code></pre></div>
+<p>推演：<code class="inline">then(A)</code> 注册时 promise 已 fulfilled → A 排入微任务；<code class="inline">then(B)</code> 挂在 promise2 上（pending）→ A 执行完、promise2 落地，B 才排入微任务。<strong>每一环是一个独立的微任务，深度链条不会打乱顺序</strong>——这也是第 02 篇「清空微任务会不断产生新微任务」的实例。</p>
+<h2 id="七-面试高频">七、面试高频</h2>
+<p><strong>Q1：手写 Promise 最容易漏的三个点？</strong> ① pending 期回调入队（多次 then 按序执行）；② thenable 递归解析 + called 标志；③ executor 同步抛错转 reject。</p>
+<p><strong>Q2：then 的值穿透是怎么实现的？</strong> 非函数参数替换为 <code class="inline">v =&gt; v</code> / <code class="inline">e =&gt; { throw e }</code>，让值原样流过，实现 <code class="inline">promise.then().then().then(v =&gt; ...)</code> 直达。</p>
+<p><strong>Q3：resolvePromise 为什么要防循环引用？</strong> <code class="inline">const p = promise.then(v =&gt; p)</code> 时 x === promise2，不检测则无限递归爆栈。规范 2.3.1 规定必须拒绝并抛 TypeError。</p>
+<p><strong>Q4：Promise.all 的 results 顺序由什么保证？</strong> 按输入位置写入 <code class="inline">results[i]</code>，与完成顺序无关——并行请求按序聚合的标准手法。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>Promise = 三态状态机 + 回调队列 + then 链解析，规范 872 个用例全部源于这三块；</li>
+<li>resolvePromise 是规范精华：递归解析 + called 标志 + 循环检测；</li>
+<li>派生方法只是状态机的组合应用，<code class="inline">finally</code> 特殊在「不改链」；</li>
+<li>手写不是目的，能从任何一行 then 代码推演出微任务时序才是。</li>
+</ul>
+<p>下一篇：<strong>async/await 与生成器</strong>。await 背后是 generator 协程 + 自动执行器，Babel 编译产物 <code class="inline">_asyncToGenerator</code> 三十行就能还原 async 的全部语义。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：Promise 状态机</h2><a class="demo-open" href="../demos/06-promise.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/06-promise.html" title="交互 Demo：Promise 状态机" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../js-ts/05-this绑定与手写call-apply-bind.html">← JS·TS 深入系列 05：this 与手写三件套</a>
+    <a class="next" href="../js-ts/07-async-await与生成器原理.html">JS·TS 深入系列 07：async/await 与生成器原理 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

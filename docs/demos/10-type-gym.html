@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 10：递归类型 → 深度冻结</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 10</span>
+    <h1>递归类型 → 深度冻结</h1>
+    <p class="demo-desc">DeepReadonly&lt;T&gt; 是类型体操的经典递归题。它的运行时等价物是「深度冻结」——点按钮看递归逐层执行的过程，然后试着改数据，验证每一层真的都只读了。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">源数据（三层嵌套）与类型</div>
+    <div class="value-box" style="margin-top:8px">type DeepReadonly&lt;T&gt; = { readonly [K in keyof T]: T[K] extends object ? DeepReadonly&lt;T[K]&gt; : T[K] }<br><br>const config = { server: { host: 'a.com', tls: { port: 443 } }, tags: ['prod'] }</div>
+    <div class="row" style="margin-top:12px">
+      <button id="btn-freeze">▶ 深度冻结（逐层 log 递归过程）</button>
+      <button class="danger" id="btn-hack">冻结后尝试改 config.server.host</button>
+      <button class="ghost" id="btn-shallow">对比：浅冻结只冻第一层</button>
+    </div>
+    <div class="log" id="freeze-log" style="margin-top:10px"><span class="dim">--</span></div>
+    <div class="tip" style="margin-top:10px">递归类型的终止条件是「T 不再是 object」——运行时同样用 <b>typeof v === 'object'</b> 判断是否继续下钻。浅冻结的对比会证明：Object.freeze 只冻一层，嵌套对象照样能改。</div>
+  </div>
+</div>
+
+<script>
+const freezeLog = document.getElementById('freeze-log')
+function line(html) {
+  if (freezeLog.firstElementChild && freezeLog.firstElementChild.classList.contains('dim')) freezeLog.innerHTML = ''
+  const d = document.createElement('div')
+  d.innerHTML = html
+  freezeLog.appendChild(d)
+  freezeLog.scrollTop = freezeLog.scrollHeight
+}
+
+let config // 每次 demo 重新生成原始数据
+function freshConfig() {
+  return {
+    server: { host: 'a.com', tls: { port: 443 } },
+    tags: ['prod'],
+  }
+}
+
+function deepFreeze(obj, path) {
+  line(`进入 ${path}（typeof → object，继续递归）`)
+  for (const key of Object.keys(obj)) {
+    const v = obj[key]
+    if (v && typeof v === 'object') deepFreeze(v, `${path}.${key}`)
+    else line(`<span class="dim">${path}.${key} = ${JSON.stringify(v)}（基础类型，终止递归）</span>`)
+  }
+  Object.freeze(obj)
+  line(`Object.freeze(${path}) ✅`)
+}
+
+document.getElementById('btn-freeze').onclick = async () => {
+  config = freshConfig()
+  freezeLog.innerHTML = ''
+  line('<span class="hot">deepFreeze(config, "config") 开始</span>')
+  deepFreeze(config, 'config')
+  line('<span class="hot">全部冻结完成，试试「尝试修改」按钮</span>')
+}
+
+document.getElementById('btn-hack').onclick = () => {
+  if (!config) { line('先点「深度冻结」'); return }
+  try {
+    'use strict'
+    config.server.host = 'evil.com'
+    line(`赋值后 config.server.host 仍是 <span class="hot">${config.server.host}</span>（冻结生效，写入被忽略）`)
+  } catch (e) {
+    line(`<span class="hot">TypeError: ${e.message}</span>（严格模式下直接抛错）`)
+  }
+}
+
+document.getElementById('btn-shallow').onclick = () => {
+  config = freshConfig()
+  Object.freeze(config) // 浅冻结
+  freezeLog.innerHTML = ''
+  try {
+    'use strict'
+    config.server.host = 'hacked.com'
+  } catch (e) { /* 可能静默 */ }
+  line(`浅冻结后尝试改 config.server.host → 结果变成了 <span class="hot">"${config.server.host}"</span>！`)
+  line('<span class="hot">Object.freeze 只冻第一层，嵌套对象没有被保护 —— 这就是为什么类型体操要写 DeepReadonly 递归版本</span>')
+}
+</script>
+</body>
+</html>

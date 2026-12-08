@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 04：原型链逐层查找</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .chain { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chain-node { padding: 9px 14px; border-radius: 8px; border: 2px solid #dcdfe6; background: #fff; font-family: ui-monospace, Menlo, monospace; font-size: 13px; transition: all .3s; }
+  .chain-node.active { border-color: #d97706; background: #fef3c7; }
+  .chain-node.hit { border-color: #42b883; background: #e3f7ed; }
+  .chain-arrow { color: #8a9199; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 04</span>
+    <h1>原型链逐层查找</h1>
+    <p class="demo-desc">实例 dog 身上没有 speak 方法，点「查找」看 JS 引擎沿 __proto__ 链逐层往上翻的过程；再点「instanceof」验证手写 instanceof 的查找逻辑。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">原型链：dog 实例 → Dog.prototype → Animal.prototype → Object.prototype → null</div>
+    <div class="chain" id="chain">
+      <div class="chain-node" data-name="dog 实例">dog { name: '旺财' }</div>
+      <span class="chain-arrow">→ __proto__ →</span>
+      <div class="chain-node" data-name="Dog.prototype">Dog.prototype { bark }</div>
+      <span class="chain-arrow">→ __proto__ →</span>
+      <div class="chain-node" data-name="Animal.prototype">Animal.prototype { speak }</div>
+      <span class="chain-arrow">→ __proto__ →</span>
+      <div class="chain-node" data-name="Object.prototype">Object.prototype { toString… }</div>
+      <span class="chain-arrow">→</span>
+      <div class="chain-node" data-name="null">null</div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="btn-find-speak">查找 dog.speak</button>
+      <button id="btn-find-bark">查找 dog.bark</button>
+      <button id="btn-find-fly">查找 dog.fly（不存在）</button>
+      <button class="ghost" id="btn-reset">重置高亮</button>
+    </div>
+    <div class="log" id="find-log" style="margin-top:10px"><span class="dim">--</span></div>
+  </div>
+
+  <div class="panel">
+    <div class="label">手写 instanceof（与文章一致的实现）</div>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-instanceof">dog instanceof Animal / Dog / Object</button>
+    </div>
+    <div class="log" id="iof-log" style="margin-top:10px"><span class="dim">--</span></div>
+  </div>
+</div>
+
+<script>
+// 构造与文章一致的继承结构
+function Animal() {}
+Animal.prototype.speak = function () { return 'some sound' }
+function Dog(name) { this.name = name }
+Dog.prototype = Object.create(Animal.prototype) // Dog → Animal
+Dog.prototype.constructor = Dog
+Dog.prototype.bark = function () { return '汪！' }
+const dog = new Dog('旺财')
+
+const findLog = document.getElementById('find-log')
+const nodes = [...document.querySelectorAll('.chain-node')]
+
+function resetHL() { nodes.forEach((n) => n.classList.remove('active', 'hit')) }
+function hl(name, hit) {
+  const n = nodes.find((x) => x.dataset.name === name)
+  if (n) n.classList.add(hit ? 'hit' : 'active')
+}
+function line(html) {
+  if (findLog.firstElementChild && findLog.firstElementChild.classList.contains('dim')) findLog.innerHTML = ''
+  const d = document.createElement('div')
+  d.innerHTML = html
+  findLog.appendChild(d)
+}
+document.getElementById('btn-reset').onclick = () => { resetHL(); findLog.innerHTML = '<span class="dim">--</span>' }
+
+async function walkChain(prop, obj) {
+  resetHL()
+  findLog.innerHTML = ''
+  let cur = obj
+  while (cur) {
+    const label = cur === obj ? 'dog 实例' : cur === Dog.prototype ? 'Dog.prototype' : cur === Animal.prototype ? 'Animal.prototype' : cur === Object.prototype ? 'Object.prototype' : '?'
+    hl(label)
+    if (Object.prototype.hasOwnProperty.call(cur, prop)) {
+      line(`查 ${label} → <span class="hot">找到了！</span>使用 ${label}.${prop}`)
+      hl(label, true)
+      return
+    }
+    line(`查 ${label} → 没有，沿 __proto__ 继续向上`)
+    await new Promise((r) => setTimeout(r, 600))
+    cur = Object.getPrototypeOf(cur)
+  }
+  line(`<span class="hot">走到 null 了：</span>返回 undefined（这就是「查到原型链尽头」）`)
+}
+document.getElementById('btn-find-speak').onclick = () => walkChain('speak', dog)
+document.getElementById('btn-find-bark').onclick = () => walkChain('bark', dog)
+document.getElementById('btn-find-fly').onclick = () => walkChain('fly', dog)
+
+// ---------- instanceof ----------
+function myInstanceof(obj, Ctor) {
+  let proto = Object.getPrototypeOf(obj)
+  while (proto) {
+    if (proto === Ctor.prototype) return true
+    proto = Object.getPrototypeOf(proto)
+  }
+  return false
+}
+const iofLog = document.getElementById('iof-log')
+document.getElementById('btn-instanceof').onclick = () => {
+  iofLog.innerHTML = ['Dog', 'Animal', 'Object'].map((name) => {
+    const Ctor = { Dog, Animal, Object }[name]
+    return `<div>myInstanceof(dog, ${name}) → <span class="hot">${myInstanceof(dog, Ctor)}</span>（原生 instanceof 一致：${dog instanceof Ctor}）</div>`
+  }).join('') + '<div class="dim">实现就是沿原型链找 Ctor.prototype——逐层比对而非比构造函数</div>'
+}
+</script>
+</body>
+</html>

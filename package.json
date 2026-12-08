@@ -1,0 +1,14 @@
+{
+  "name": "js-ts-blog",
+  "version": "1.0.0",
+  "private": true,
+  "description": "JS·TS / 浏览器 / 引擎深入系列博客：公众号原稿 + 静态站点构建",
+  "type": "module",
+  "scripts": {
+    "sync": "node blog/sync-content.mjs",
+    "build": "npm run sync && node blog/build.mjs",
+    "check": "node /Users/pengqinping/.workbuddy/skills/static-blog-builder/scripts/check.mjs docs",
+    "serve": "python3 -m http.server 8478 --directory docs",
+    "dev": "npm run build && npm run serve"
+  }
+}

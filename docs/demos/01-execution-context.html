@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 01：调用栈与变量提升</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .stack-frames { min-height: 150px; display: flex; flex-direction: column-reverse; gap: 6px; }
+  .frame { background: #eef4ff; border: 1px solid #b8ccf5; border-radius: 7px; padding: 7px 12px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; animation: pop .25s; }
+  .frame.hot { background: #fef3c7; border-color: #d97706; }
+  @keyframes pop { from { transform: scale(.95); opacity: .3 } }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 01</span>
+    <h1>调用栈与变量提升</h1>
+    <p class="demo-desc">点「逐帧执行」，看嵌套调用时调用栈怎么 push / pop；再用两个按钮亲手踩一遍 var 提升与 let TDZ 的坑。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button id="btn-run">▶ 逐帧执行嵌套调用</button>
+      <button class="ghost" id="btn-reset-stack">重置</button>
+    </div>
+    <div class="value-box" style="margin-top:10px">// 代码：main → inner → deepest</div>
+    <div class="stack-frames" id="stack"></div>
+    <div class="tip" style="margin-top:10px">帧从下往上压栈（栈顶在上方），每一步都在模拟「执行上下文」的进出——函数返回就是 pop。</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">提升与 TDZ（文章第一节的三个现场）</div>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-var">var 提升：先读后声明</button>
+      <button id="btn-fn">函数声明整体提升</button>
+      <button id="btn-tdz">let TDZ：先读后声明</button>
+    </div>
+    <div class="log" id="hoist-log" style="margin-top:10px"><span class="dim">--</span></div>
+  </div>
+</div>
+
+<script>
+// ---------- 调用栈可视化 ----------
+const stackEl = document.getElementById('stack')
+function frame(name, hot) {
+  const d = document.createElement('div')
+  d.className = 'frame' + (hot ? ' hot' : '')
+  d.textContent = name
+  stackEl.appendChild(d)
+  return d
+}
+function unframe() { stackEl.lastElementChild && stackEl.lastElementChild.remove() }
+function wait(ms) { return new Promise((r) => setTimeout(r, ms)) }
+
+document.getElementById('btn-run').onclick = async () => {
+  stackEl.innerHTML = ''
+  const f1 = frame('global() — 全局执行上下文', true)
+  await wait(500)
+  const f2 = frame('main() — 压栈')
+  await wait(500)
+  const f3 = frame('inner() — 压栈')
+  await wait(500)
+  const f4 = frame('deepest() — 压栈（栈顶）')
+  await wait(700)
+  f4.remove(); await wait(300)
+  f3.remove(); await wait(300)
+  f2.remove(); await wait(300)
+  f1.classList.remove('hot')
+}
+
+document.getElementById('btn-reset-stack').onclick = () => { stackEl.innerHTML = '' }
+
+// ---------- 提升 / TDZ ----------
+const log = document.getElementById('hoist-log')
+function line(html) {
+  if (log.firstElementChild && log.firstElementChild.classList.contains('dim')) log.innerHTML = ''
+  const d = document.createElement('div')
+  d.innerHTML = html
+  log.appendChild(d)
+  log.scrollTop = log.scrollHeight
+}
+
+document.getElementById('btn-var').onclick = () => {
+  try {
+    // 提升后是 undefined，不是报错
+    line(`读取尚未声明的 var → 值：<span class="hot">${typeof hoistedVar}</span>（已提升为 undefined，不报错）`)
+    var hoistedVar = 42
+    line(`声明赋值后读取 → ${hoistedVar}`)
+  } catch (e) { line(e.message) }
+}
+
+document.getElementById('btn-fn').onclick = () => {
+  // 函数声明整体提升：声明前可调用
+  line(`声明前调用 sayHi() → 输出：<span class="hot">"${sayHi()}"</span>（整个函数体被提升）`)
+  function sayHi() { return 'hi from 提升的函数' }
+}
+
+document.getElementById('btn-tdz').onclick = () => {
+  try {
+    line('尝试读取尚未声明的 let → …')
+    tdzVar
+    line('不会到这里')
+    let tdzVar = 1
+  } catch (e) {
+    line(`抛出 <span class="hot">${e.constructor.name}: ${e.message}</span>（TDZ：声明前访问直接报错，而不是 undefined）`)
+  }
+}
+</script>
+</body>
+</html>

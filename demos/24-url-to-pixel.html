@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 24：从 URL 到像素时间线模拟器</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .phase { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-bottom: 1px solid #f0f1f3; }
+  .phase .bar { flex: 1; }
+  .phase.pending { opacity: .45; }
+  .phase.current { background: #eef4ff; }
+  .phase .label { width: 190px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">引擎系列 · Demo 24</span>
+    <h1>从 URL 到像素：时间线模拟器</h1>
+    <p class="demo-desc">拨动下面的开关（缓存命中 / 连接复用 / CDN），点「访问」，六个阶段按真实依赖关系逐个点亮并累计耗时——直观看到「缓存省的是几百毫秒，渲染优化省的是几十毫秒」。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">场景开关</div>
+    <div class="col" style="margin-top:8px">
+      <label><input type="checkbox" id="opt-dns"> DNS 已缓存（-100ms）</label>
+      <label><input type="checkbox" id="opt-conn"> TCP/TLS 连接复用（-130ms）</label>
+      <label><input type="checkbox" id="opt-static"> 静态资源强缓存命中（-120ms）</label>
+      <label><input type="checkbox" id="opt-html"> HTML 协商缓存（304，-50ms）</label>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="btn-go">▶ 访问页面</button>
+      <span class="big-num" id="total" style="font-size:30px">--</span>
+      <span class="label">总耗时（模拟）</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">六阶段时间线</div>
+    <div id="phases" style="margin-top:8px"></div>
+  </div>
+
+  <div class="panel">
+    <div class="label">对比记录</div>
+    <div class="log" id="cmp-log" style="margin-top:8px"><span class="dim">每次访问的总耗时记录在这里，拨开关再跑一次即可对比</span></div>
+  </div>
+</div>
+
+<script>
+// 阶段定义：与文章第一节的六段接力一致
+const PHASES = [
+  { id: 'p1', name: '① URL 解析与进程调度', base: 15 },
+  { id: 'p2', name: '② DNS 解析', base: 100, skip: 'opt-dns', skipMs: 8 },
+  { id: 'p3', name: '③ TCP + TLS 握手', base: 130, skip: 'opt-conn', skipMs: 10 },
+  { id: 'p4', name: '④ 缓存决策 + 响应', base: 190, skip: 'opt-static', skipMs: 20, htmlSkip: 'opt-html', htmlSkipMs: 70 },
+  { id: 'p5', name: '⑤ 流式解析 + 首帧渲染', base: 60 },
+  { id: 'p6', name: '⑥ 合成上屏（GPU）', base: 10 },
+]
+
+const phasesEl = document.getElementById('phases')
+function renderPhases() {
+  phasesEl.innerHTML = ''
+  for (const p of PHASES) {
+    const row = document.createElement('div')
+    row.className = 'phase pending'
+    row.id = p.id
+    row.innerHTML = `<span class="label">${p.name}</span><div class="bar"><i style="width:0%"></i></div><span class="label ms" style="width:80px;text-align:right">--</span>`
+    phasesEl.appendChild(row)
+  }
+}
+renderPhases()
+
+function logLine(html) {
+  const cmpLog = document.getElementById('cmp-log')
+  if (cmpLog.firstElementChild && cmpLog.firstElementChild.classList.contains('dim')) cmpLog.innerHTML = ''
+  cmpLog.insertAdjacentHTML('afterbegin', html)
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+document.getElementById('btn-go').onclick = async () => {
+  renderPhases()
+  let total = 0
+  for (const p of PHASES) {
+    const row = document.getElementById(p.id)
+    row.classList.remove('pending')
+    row.classList.add('current')
+
+    let ms = p.base
+    if (p.skip && document.getElementById(p.skip).checked) ms = p.skipMs
+    if (p.htmlSkip && document.getElementById(p.htmlSkip).checked) ms = p.htmlSkipMs
+    total += ms
+
+    // 进度条按模拟耗时比例播放（每阶段最长 600ms 动画）
+    const dur = Math.min(600, 80 + ms)
+    const t0 = performance.now()
+    await new Promise((resolve) => {
+      ;(function tick() {
+        const k = Math.min(1, (performance.now() - t0) / dur)
+        row.querySelector('.bar > i').style.width = k * 100 + '%'
+        if (k < 1) requestAnimationFrame(tick)
+        else {
+          row.querySelector('.ms').textContent = ms + ' ms'
+          resolve()
+        }
+      })()
+    })
+    row.classList.remove('current')
+  }
+  document.getElementById('total').textContent = total + ' ms'
+  logLine(`<div><span class="hot">${total} ms</span> ｜ DNS缓存:${document.getElementById('opt-dns').checked ? '✅' : '❌'} 连接复用:${document.getElementById('opt-conn').checked ? '✅' : '❌'} 静态强缓存:${document.getElementById('opt-static').checked ? '✅' : '❌'} 协商304:${document.getElementById('opt-html').checked ? '✅' : '❌'}</div>`)
+}
+</script>
+</body>
+</html>

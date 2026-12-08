@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="变量提升不是玄学：拆解执行上下文的创建与执行两个阶段，看懂词法环境、变量环境与作用域链，用 V8 的 Context 模型解释 TDZ，最后手画调用栈。文末附高频面试题。">
+<title>JS·TS 深入系列 01：执行上下文与调用栈 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 01：执行上下文与调用栈</div>
+  <div class="article-head">
+    <span class="badge green">基础</span>
+    <h1>JS·TS 深入系列 01：执行上下文与调用栈</h1>
+    <p class="digest">变量提升不是玄学：拆解执行上下文的创建与执行两个阶段，看懂词法环境、变量环境与作用域链，用 V8 的 Context 模型解释 TDZ，最后手画调用栈。文末附高频面试题。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-一段让人怀疑人生的代码">开场：一段让人怀疑人生的代码</a><a href="#一-先看大图-v8-如何执行一段-js">一、先看大图：V8 如何执行一段 JS</a><a href="#二-执行上下文-创建阶段-执行阶段">二、执行上下文：创建阶段 + 执行阶段</a><a href="#三-tdz-let-const-的-死区-到底是什么">三、TDZ：let/const 的「死区」到底是什么</a><a href="#四-调用栈-函数上下文的进出管理">四、调用栈：函数上下文的进出管理</a><a href="#五-一道综合题-把本篇知识串起来">五、一道综合题：把本篇知识串起来</a><a href="#六-面试高频">六、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-一段让人怀疑人生的代码">开场：一段让人怀疑人生的代码</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">console.log(a)   // 输出什么？
+var a = 1
+function a() {}
+console.log(a)   // 又输出什么？</code></pre></div>
+<p>实际输出：先打印 <code class="inline">[Function: a]</code>，再打印 <code class="inline">1</code>。</p>
+<ul>
+<li><code class="inline">var a = 1</code> 在前、<code class="inline">function a(){}</code> 在后，为什么第一行打印的却是函数？</li>
+<li>同一个变量 <code class="inline">a</code>，类型怎么会在两行之间从函数变成数字？</li>
+</ul>
+<p>要回答这两个问题，必须进入 JS 引擎的世界：<strong>代码不是逐行「扫描」执行的，而是先创建环境，再执行语句</strong>。这一篇我们把这个环境——执行上下文——彻底讲透。</p>
+<h2 id="一-先看大图-v8-如何执行一段-js">一、先看大图：V8 如何执行一段 JS</h2>
+<p>V8 是 Chrome 和 Node.js 使用的 JS 引擎。执行一段脚本的大致流程：</p>
+<div class="code-block"><pre><code>源代码
+  → 解析器 Parser（生成 AST、做预解析/懒惰解析）
+  → 解释器 Ignition（把 AST 编译成字节码并执行）
+  → 优化编译器 TurboFan（热点代码优化成机器码）</code></pre></div>
+<p>本篇关心的是第二步到第三步之间：<strong>Ignition 执行字节码时，靠什么记录「变量存在哪、this 是谁、出错后往哪里回退」</strong>？答案是三个术语：</p>
+<ul>
+<li><strong>执行上下文（Execution Context）</strong>：执行某段代码所需的全部环境数据；</li>
+<li><strong>调用栈（Call Stack）</strong>：管理执行上下文的进出顺序；</li>
+<li><strong>作用域链（Scope Chain）</strong>：变量沿上下文链向外查找的路径。</li>
+</ul>
+<blockquote>注：JIT 优化（Ignition/TurboFan 细节）属于性能专题，本系列不展开。本文引用的 V8 源码均为概念级简化，标注「简化示意」，用于建立模型而非逐行精读。</blockquote>
+<h2 id="二-执行上下文-创建阶段-执行阶段">二、执行上下文：创建阶段 + 执行阶段</h2>
+<p>JS 里有三种执行上下文：<strong>全局上下文</strong>（脚本启动时创建，整个生命周期只有一个）、<strong>函数上下文</strong>（每次函数调用创建一个）、<strong>eval 上下文</strong>（基本不用，忽略）。</p>
+<p>关键认知：<strong>每一个执行上下文的生命周期分两个阶段</strong>。</p>
+<p><img src="../assets/images/01-context.png" alt="执行上下文的两阶段结构" loading="lazy"></p>
+<p><strong>阶段一：创建阶段（进入函数体、执行任何语句之前）</strong></p>
+<ol>
+<li>创建<strong>词法环境</strong>（LexicalEnvironment）：登记 <code class="inline">let / const / class</code> 声明，以及临时性死区（TDZ）；</li>
+<li>创建<strong>变量环境</strong>（VariableEnvironment）：登记 <code class="inline">var</code> 声明（初始化为 <code class="inline">undefined</code>）和函数声明（<strong>整体提升</strong>，函数体直接可用）；</li>
+<li>确定 <strong>this</strong> 与外层引用（outer），搭好作用域链。</li>
+</ol>
+<p><strong>阶段二：执行阶段</strong></p>
+<p>逐条执行语句：赋值、调用函数、创建新的函数上下文压栈……</p>
+<p>用这个模型解释开场的代码：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 创建阶段（尚未执行任何一行）
+// 变量环境：{ a: &lt;函数 a 的引用&gt; }      ← 函数声明整体提升
+// 变量环境：{ a: undefined → 被函数覆盖 } ← var a 声明时不覆盖已有函数引用
+
+console.log(a)   // [Function: a] —— 提升阶段函数声明「赢了」
+a = 1            // 执行阶段，赋值把函数引用覆盖为 1
+console.log(a)   // 1</code></pre></div>
+<p><strong>为什么函数声明能赢？</strong> 提升阶段处理 <code class="inline">var</code> 与函数声明时，遇到同名声明：函数声明的绑定是不可覆盖的（规范层面用 <code class="inline">HasRestrictedGlobalProperty</code> 等步骤约束，简化记法：<strong>函数声明优先于 var 声明</strong>）。而赋值是执行阶段的行为，自然发生在最后。</p>
+<h2 id="三-tdz-let-const-的-死区-到底是什么">三、TDZ：let/const 的「死区」到底是什么</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">let x = 'outer'
+{
+  console.log(x)     // ReferenceError: Cannot access 'x' before initialization
+  let x = 'inner'
+}</code></pre></div>
+<p>很多人背过「let 有暂时性死区」，但说不清死区在哪。用两阶段模型看：</p>
+<ul>
+<li>创建阶段：词法环境登记 <code class="inline">x</code>，但状态是 <strong>uninitialized</strong>（未初始化），并没有像 <code class="inline">var</code> 那样填 <code class="inline">undefined</code>；</li>
+<li>执行阶段：执行到 <code class="inline">let x = 'inner'</code> 这一行才初始化。</li>
+</ul>
+<p>在「登记了、但还没初始化」的窗口期访问，引擎抛出 <code class="inline">ReferenceError</code>。<strong>这个窗口期就是 TDZ</strong>，它是创建阶段与执行阶段之间的空档，不是某个魔法标记。</p>
+<p>V8 侧的简化模型（简化示意，源自 <code class="inline">src/objects/contexts.h</code> 与 <code class="inline">ScopeInfo</code> 的设计思路）：</p>
+<div class="code-block"><pre><code>// 简化示意
+Context {
+  scope_info:  ScopeInfo   // 记录本作用域有哪些变量名、各自槽位
+  previous:    Context     // 指向外层上下文 —— 作用域链的实体
+  slots: [ ... ]           // 变量按槽位索引存放；TDZ 变量槽标记为未初始化
+}</code></pre></div>
+<p>变量查找过程：当前 <code class="inline">Context</code> 的 <code class="inline">scope_info</code> 里找不到 → 沿 <code class="inline">previous</code> 向外层找 → 一路到全局。<strong>这就是「作用域链」在引擎里的真实形态：一条 Context 链</strong>，而不是抽象的「链表结构」。</p>
+<h2 id="四-调用栈-函数上下文的进出管理">四、调用栈：函数上下文的进出管理</h2>
+<p>调用栈（Call Stack）是 JS 引擎里唯一的管理器——<strong>JS 是单线程的，一切函数调用都在这一个栈上进行</strong>。</p>
+<p><img src="../assets/images/01-callstack.png" alt="调用栈的进出变化" loading="lazy"></p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function greet(name) {
+  return `hi, ${name}`        // ④ 返回，上下文出栈
+}
+function main() {
+  greet('peng')               // ③ greet 上下文入栈
+}
+main()                        // ① 全局上下文常驻栈底 → ② main 入栈</code></pre></div>
+<p>栈的特点决定了三个常见现象：</p>
+<p><strong>1. 同步阻塞</strong>：<code class="inline">greet</code> 没执行完，<code class="inline">main</code> 就停在原地。JS「单线程」的本质就是这一个栈。</p>
+<p><strong>2. 栈溢出</strong>：栈深度有限（V8 默认约 1 万层，具体数值因版本/设备而异），无限递归会爆栈：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function loop() { loop() }
+loop()  // RangeError: Maximum call stack size exceeded</code></pre></div>
+<p><strong>3. 报错堆栈</strong>：<code class="inline">error.stack</code> 打印的就是「当错误发生时调用栈上每一层的信息」，所以它天然是倒序的——最上面是出错的函数。</p>
+<h2 id="五-一道综合题-把本篇知识串起来">五、一道综合题：把本篇知识串起来</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">console.log(foo)          // ①
+var foo = 1
+console.log(foo)          // ②
+function foo() {}
+console.log(typeof foo)   // ③
+
+bar()                     // ④
+var bar = function () {}</code></pre></div>
+<p>逐行推演（创建阶段先完成）：</p>
+<ul>
+<li>① 函数声明 <code class="inline">function foo(){}</code> 已整体提升 → 打印 <code class="inline">[Function: foo]</code>；</li>
+<li>② 执行阶段 <code class="inline">foo = 1</code> 已完成 → 打印 <code class="inline">1</code>；</li>
+<li>③ <code class="inline">typeof</code> 不再是函数 → <code class="inline">"number"</code>；</li>
+<li>④ <strong><code class="inline">bar</code> 保存的是函数表达式</strong>，表达式赋值遵循 <code class="inline">var</code> 规则：只提升声明（<code class="inline">undefined</code>），函数体不提升 → 调用 <code class="inline">undefined</code> → <code class="inline">TypeError: bar is not a function</code>。</li>
+</ul>
+<p><strong>核心口诀：函数声明整体提升，函数表达式只提升声明。</strong> 面试里 90% 的提升题考的就是这句话。</p>
+<h2 id="六-面试高频">六、面试高频</h2>
+<p><strong>Q1：什么是执行上下文？它的两个阶段分别做什么？</strong> 一句话：代码执行所需环境的抽象，分创建阶段（登记变量/绑定 this/搭作用域链）与执行阶段（逐语句运行）。详细展开参考本文第二节。</p>
+<p><strong>Q2：var、let、const 在提升上的区别？</strong> <code class="inline">var</code>：创建阶段登记并初始化为 <code class="inline">undefined</code>；<code class="inline">let/const</code>：登记但<strong>不初始化</strong>，访问即 TDZ 错误；函数声明：整体提升，同名时优先于 <code class="inline">var</code>。</p>
+<p><strong>Q3：调用栈和事件队列是什么关系？</strong> 调用栈只放<strong>同步</strong>执行的上下文；异步回调由事件队列（宏/微任务）暂存，等调用栈清空后再由事件循环送入——详见第 02 篇。</p>
+<p><strong>Q4：为什么 <code class="inline">typeof</code> 对未声明变量返回 "undefined" 而不报错？</strong> <code class="inline">typeof</code> 是特例：它对「查不到的绑定」返回 <code class="inline">"undefined"</code> 而不抛 <code class="inline">ReferenceError</code>（规范专门为它设计了 <code class="inline">IsUnresolvableReference</code> 分支）。这也是生产代码里判断「变量是否存在」的唯一安全方式。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>执行上下文 = 词法环境 + 变量环境 + this + outer，生命周期分创建/执行两阶段；</li>
+<li>变量提升发生在<strong>创建阶段</strong>，TDZ 是「登记未初始化」的窗口期；</li>
+<li>作用域链在引擎里是 Context 的 <code class="inline">previous</code> 指针链；</li>
+<li>调用栈是 JS 单线程的本质，<code class="inline">error.stack</code> 就是它的快照。</li>
+</ul>
+<p>下一篇我们进入「单线程却能并发」的核心谜题：<strong>事件循环与宏微任务</strong>——那道经典的 <code class="inline">setTimeout</code> + <code class="inline">Promise</code> 输出题，我们用 libuv 源码级别的流程图彻底拆解。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：调用栈与变量提升</h2><a class="demo-open" href="../demos/01-execution-context.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/01-execution-context.html" title="交互 Demo：调用栈与变量提升" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../js-ts/00-导读-知识地图与学习方法.html">← JS·TS 深入系列 00：导读与知识地图</a>
+    <a class="next" href="../js-ts/02-事件循环与宏微任务.html">JS·TS 深入系列 02：事件循环与宏微任务 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

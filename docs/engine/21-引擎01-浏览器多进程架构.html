@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="为什么一个标签页崩溃整站不倒、Chrome 又为什么这么吃内存？拆解 Chromium 的 Browser/Renderer/GPU/Network 多进程架构、site isolation 的安全动机、IPC 消息传递机制，以及 localStorage 同步而 IndexedDB 异步的架构根源。">
+<title>引擎深入系列 01：浏览器多进程架构 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../engine/index.html">引擎深入系列</a> / 引擎深入系列 01：浏览器多进程架构</div>
+  <div class="article-head">
+    <span class="badge purple">高级</span>
+    <h1>引擎深入系列 01：浏览器多进程架构</h1>
+    <p class="digest">为什么一个标签页崩溃整站不倒、Chrome 又为什么这么吃内存？拆解 Chromium 的 Browser/Renderer/GPU/Network 多进程架构、site isolation 的安全动机、IPC 消息传递机制，以及 localStorage 同步而 IndexedDB 异步的架构根源。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-两个日常现象">开场：两个日常现象</a><a href="#一-单进程时代的血泪-为什么要拆">一、单进程时代的血泪：为什么要拆</a><a href="#二-chromium-的进程图">二、Chromium 的进程图</a><a href="#三-site-isolation-为什么每个站点一个进程">三、Site Isolation：为什么每个站点一个进程</a><a href="#四-renderer-内部的线程分工">四、Renderer 内部的线程分工</a><a href="#五-ipc-进程之间只有消息">五、IPC：进程之间只有消息</a><a href="#六-面试高频">六、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-两个日常现象">开场：两个日常现象</h2>
+<ol>
+<li>一个标签页「无响应」甚至崩溃，其他标签页还能正常用；</li>
+<li>Chrome 开十几个标签页后，任务管理器里有一大堆同名进程，内存占用居高不下。</li>
+</ol>
+<p>这两个现象是同一个设计的两面：<strong>Chromium 是多进程架构</strong>。稳定性、安全性和内存成本，全部来自这张进程图。这一篇把浏览器当软件拆开看：进程怎么分、消息怎么传、你写的前端代码到底跑在哪个线程上。</p>
+<h2 id="一-单进程时代的血泪-为什么要拆">一、单进程时代的血泪：为什么要拆</h2>
+<p>Chrome 诞生（2008）之前，主流浏览器是单进程多线程：UI、网络、页面、插件全在一个进程里。后果有三：</p>
+<ol>
+<li><strong>不稳定</strong>：一个插件的野指针能让整个浏览器崩溃；</li>
+<li><strong>不安全</strong>：渲染恶意网页的代码和「拥有你登录态」的浏览器代码在同一地址空间，一个内存漏洞就能偷走全部；</li>
+<li><strong>卡顿</strong>：一个页面的死循环能冻住所有页面的 UI。</li>
+</ol>
+<p>Chromium 的解法是<strong>按职责拆进程</strong>，并且让「渲染不可信网页」的进程尽量裸奔（无特权、沙箱化）。</p>
+<h2 id="二-chromium-的进程图">二、Chromium 的进程图</h2>
+<div class="code-block"><pre><code>┌─ Browser Process（浏览器主进程）────────────────────┐
+│  UI 线程（地址栏/标签栏）、网络调度、存储调度          │
+│  所有进程的「大管家」：唯一有权画到屏幕窗口的进程      │
+└──────┬───────────────┬──────────────┬──────────────┘
+        │ IPC           │ IPC          │ IPC
+┌─ Renderer #1 ─┐  ┌─ Renderer #2 ─┐  ┌─ GPU Process ─┐
+│ site-a.com    │  │ site-b.com    │  │ 光栅化、合成、  │
+│ 主线程(JS/布局)│  │ 主线程(JS/布局)│  │ 交给显卡       │
+│ 合成线程       │  │ 合成线程       │  └───────────────┘
+└───────────────┘  └───────────────┘
+        + Network Service（独立进程）、Utility、Plugin…</code></pre></div>
+<p>各进程职责：</p>
+<div class="table-wrap"><table><thead><tr><th>进程</th><th>职责</th><th>数量</th></tr></thead><tbody><tr><td><strong>Browser</strong></td><td>UI、标签管理、网络与存储的调度、汇总合成结果上屏</td><td>1 个</td></tr><tr><td><strong>Renderer</strong></td><td>解析 HTML/CSS、跑 JS、计算布局与绘制</td><td><strong>每站点一个</strong>（site isolation）</td></tr><tr><td><strong>GPU</strong></td><td>接收各 Renderer 的合成结果，光栅化并上屏</td><td>1 个</td></tr><tr><td><strong>Network Service</strong></td><td>DNS/TCP/TLS/HTTP 的实际执行</td><td>1 个</td></tr><tr><td><strong>Utility/Plugin</strong></td><td>音频、扩展、PPAPI 插件等</td><td>按需</td></tr></tbody></table></div>
+<p>两个关键细节：</p>
+<ol>
+<li><strong>只有 Browser 进程能直接画到屏幕</strong>。Renderer 进程算出「我要画什么」，通过 IPC 把合成结果（图层信息）交给 GPU 进程——这保证恶意页面无法绕过浏览器直接碰系统窗口；</li>
+<li><strong>Renderer 沙箱化</strong>：它被操作系统层限制到「基本只能做计算和 IPC」，即使被页面恶意代码攻破，也拿不到文件系统和系统 API 的访问权。</li>
+</ol>
+<h2 id="三-site-isolation-为什么每个站点一个进程">三、Site Isolation：为什么每个站点一个进程</h2>
+<p>早期 Chrome 按「标签页」分进程，一个标签页里 iframe 嵌的另一个站点仍跑在同一进程——<strong>跨站数据同进程</strong>意味着：攻破一个站点进程 = 看到另一个站点的数据（Spectre 类漏洞的读取路径）。</p>
+<p>于是 Chrome 97 起全面启用 <strong>Site Isolation：不同站点隔离到不同进程</strong>。代价是内存上涨（进程更多了），这就是开场现象 2 的来源：<strong>内存换安全与稳定</strong>。</p>
+<p>配套的规则也解释了前端常见行为：</p>
+<ul>
+<li>为什么 <code class="inline">postMessage</code> 是跨 iframe 通信的标准方式？因为它们在不同进程，<strong>没有共享内存</strong>，只能走消息传递；</li>
+<li>为什么 <code class="inline">window.opener</code> 能拿到有限引用而不能直接摸 DOM？跨进程引用被代理成受限对象。</li>
+</ul>
+<h2 id="四-renderer-内部的线程分工">四、Renderer 内部的线程分工</h2>
+<p>你写的前端代码主要活在这两个线程上（详见合成器篇）：</p>
+<ul>
+<li><strong>主线程</strong>：JS 执行、DOM、样式计算、布局、Paint 记录——全在<strong>同一条队列</strong>里排队，这就是「JS 卡则页面全卡」的根源，也是性能篇所有优化结论的底层原因；</li>
+<li><strong>合成线程</strong>：接收图层、处理滚动、执行 transform/opacity 动画——<strong>不等主线程</strong>，所以主线程死循环时滚动和合成动画仍然流畅。</li>
+</ul>
+<p>由此可以推出一个面试常问的架构题：<strong>为什么 localStorage 是同步 API，而 IndexedDB 必须异步？</strong> 因为 Chromium 的存储服务运行在 <strong>Browser 进程</strong>：localStorage 数据被同步缓存进 Renderer 内存所以读起来同步；而 IndexedDB 大数据走「Renderer → IPC → Browser 进程 → 磁盘」的异步往返，API 不可能是同步的——<strong>同步 = 挂起主线程等另一个进程</strong>，这是架构不允许的。</p>
+<h2 id="五-ipc-进程之间只有消息">五、IPC：进程之间只有消息</h2>
+<p>多进程的代价是<strong>没有共享内存，一切通信靠 IPC</strong>（Chromium 内部用 Mojo 框架）。用前端熟悉的 <code class="inline">postMessage</code> 类比：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// Renderer A → Browser → Renderer B 的消息之旅（示意）
+window.parent.postMessage({ type: 'user:login', payload: { id: 42 } }, '*')
+
+// Browser 侧处理（概念示意，非前端可写）
+mojoMessage = { interface: 'blink.mojom.FrameHost', method: 'PostMessageToFrame', args: {...} }</code></pre></div>
+<p>IPC 的三条推论，都能在前端行为里找到影子：</p>
+<ol>
+<li><strong>消息要序列化</strong>：跨进程传对象有拷贝成本，大数据通信天然慢（IndexedDB、postMessage 的 structured clone 成本）；</li>
+<li><strong>一切皆异步</strong>：跨进程往返至少一次 IPC 延迟，浏览器 API 的「慢」有一部分不是实现差，是架构成本；</li>
+<li><strong>单点汇流</strong>：所有 Renderer 都要经过 Browser 进程中转，Browser 进程挂了整站全灭——所以 Browser 进程的代码路径被严格审计。</li>
+</ol>
+<h2 id="六-面试高频">六、面试高频</h2>
+<div class="table-wrap"><table><thead><tr><th>题目</th><th>一句话答法</th></tr></thead><tbody><tr><td>Chromium 有哪些核心进程</td><td>Browser（大管家/唯一可上屏）、Renderer（每站点一个，跑页面）、GPU（光栅化合成上屏）、Network Service 等</td></tr><tr><td>多进程架构换来什么</td><td>稳定性（进程隔离崩溃）、安全性（沙箱 + site isolation）、代价是内存与 IPC 成本</td></tr><tr><td>什么是 Site Isolation</td><td>不同站点隔离到不同进程，防 Spectre 类跨站数据窃取；代价是内存上涨</td></tr><tr><td>JS/布局跑在哪个线程</td><td>Renderer 的主线程；滚动与 transform/opacity 动画在合成线程，不等主线程</td></tr><tr><td>localStorage 为什么同步、IndexedDB 为什么异步</td><td>存储服务在 Browser 进程；localStorage 同步内存缓存，IndexedDB 走异步 IPC</td></tr><tr><td>跨 iframe 为什么要 postMessage</td><td>不同进程无共享内存，只能消息传递（结构化克隆）</td></tr></tbody></table></div>
+<h2 id="小结">小结</h2>
+<ol>
+<li>浏览器是分布式系统：按职责拆进程，Renderer 沙箱化，只有 Browser 能上屏；</li>
+<li>Site Isolation 用内存换安全——每个站点一个进程，Chrome 吃内存是架构成本不是浪费；</li>
+<li>Renderer 内部主线程与合成线程的分工，是前面性能篇所有结论的底层依据；</li>
+<li>进程间只有消息：API 的异步性、structured clone 成本、跨 iframe 限制，全都是 IPC 架构的推论。</li>
+</ol>
+<p>下一篇钻进 Renderer 进程里那台真正跑你代码的机器：V8。为什么代码跑几百次后突然变快？隐藏类和内联缓存到底优化了什么？</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：多进程协作消息流模拟器</h2><a class="demo-open" href="../demos/21-arch.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/21-arch.html" title="交互 Demo：多进程协作消息流模拟器" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <span></span>
+    <a class="next" href="../engine/22-引擎02-V8执行管线.html">引擎深入系列 02：V8 执行管线 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

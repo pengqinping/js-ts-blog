@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 20：手写 Web Components 卡片</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  /* 「全局样式」尝试入侵 Shadow DOM：h3 会被染红吗？ */
+  .wc-area h3 { color: #f54a45 !important; font-size: 40px !important; }
+  user-card { display: block; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">浏览器系列 · Demo 20</span>
+    <h1>手写 Web Components 卡片</h1>
+    <p class="demo-desc">下面的卡片就是一个原生注册的 &lt;user-card&gt;：Custom Elements 管生命周期，attributeChangedCallback 让属性一变就重渲染，Shadow DOM 让全局样式（这里故意写了 h3 红色 40px）进不来。</p>
+  </div>
+
+  <div class="panel wc-area">
+    <div class="label">组件实例（本页已注入一条试图入侵的全局样式：<code>h3 { color: red !important; font-size: 40px !important }</code>）</div>
+    <user-card id="card" name="彭钦平" role="前端工程师"></user-card>
+    <div class="row" style="margin-top:14px">
+      <button id="btn-change-name">改 name 属性</button>
+      <button id="btn-change-role">改 role 属性</button>
+    </div>
+    <div class="value-box" style="margin-top:12px" id="attr-view">name="彭钦平" role="前端工程师"</div>
+    <div class="tip" style="margin-top:10px">标题文字应该始终保持蓝色、字号不变——全局 CSS 被 Shadow DOM 边界挡住了。这就是「样式隔离」。</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">组件内部实现（与文章第一节的代码一致，简化版）</div>
+    <div class="log" id="life-log" style="margin-top:8px"><span class="dim">生命周期与重渲染日志…</span></div>
+    <div class="hint" style="margin-top:10px">改属性触发 attributeChangedCallback → _render() 重写 textContent。注意 constructor 里读不到 attribute（元素还没挂载），初始化都在 connectedCallback——点一下按钮就能看到日志证据。</div>
+  </div>
+</div>
+
+<script>
+const lifeLog = document.getElementById('life-log')
+function lifeLine(text, cls) {
+  if (lifeLog.firstElementChild && lifeLog.firstElementChild.classList.contains('dim')) lifeLog.innerHTML = ''
+  const d = document.createElement('div')
+  if (cls) d.className = cls
+  d.textContent = text
+  lifeLog.appendChild(d)
+  lifeLog.scrollTop = lifeLog.scrollHeight
+}
+
+class UserCard extends HTMLElement {
+  static get observedAttributes() { return ['name', 'role'] }
+
+  constructor() {
+    super()
+    lifeLine('constructor：此刻读 attribute 还是空的！')
+    this._shadowReady = false
+  }
+
+  connectedCallback() {
+    if (this._shadowReady) return
+    const shadow = this.attachShadow({ mode: 'open' })
+    shadow.innerHTML = `
+      <style>
+        /* 这些样式只作用于组件内部 */
+        .card { border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; background: #fff; }
+        h3 { margin: 0 0 4px; color: #1d4ed8; font-size: 18px; }  /* 全局红色 40px 进不来 */
+        p { margin: 0; color: #64748b; }
+      </style>
+      <div class="card">
+        <h3></h3>
+        <p></p>
+      </div>`
+    this._shadowReady = true
+    this._render()
+    lifeLine(`connectedCallback：挂载完成，name=${this.getAttribute('name') ?? '(空)'}`)
+  }
+
+  attributeChangedCallback(_name, oldV, newV) {
+    if (!this._shadowReady) return
+    this._render()
+    lifeLine(`attributeChangedCallback：${_name} "${oldV}" → "${newV}"，触发重渲染`, 'hot')
+  }
+
+  _render() {
+    const s = this.shadowRoot
+    s.querySelector('h3').textContent = this.getAttribute('name') ?? ''
+    s.querySelector('p').textContent = this.getAttribute('role') ?? ''
+  }
+}
+customElements.define('user-card', UserCard)
+
+// ---- 交互 ----
+const card = document.getElementById('card')
+const attrView = document.getElementById('attr-view')
+const NAMES = ['彭钦平', '张三', 'Ada Lovelace']
+const ROLES = ['前端工程师', '类型体操选手', '渲染管线研究员']
+let ni = 0, ri = 0
+
+document.getElementById('btn-change-name').onclick = () => {
+  const next = NAMES[++ni % NAMES.length]
+  card.setAttribute('name', next)
+  attrView.textContent = `name="${next}" role="${card.getAttribute('role')}"`
+}
+document.getElementById('btn-change-role').onclick = () => {
+  const next = ROLES[++ri % ROLES.length]
+  card.setAttribute('role', next)
+  attrView.textContent = `name="${card.getAttribute('name')}" role="${next}"`
+}
+</script>
+</body>
+</html>

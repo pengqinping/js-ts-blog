@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 22：单态 vs 多态性能实测</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">引擎系列 · Demo 22</span>
+    <h1>单态 vs 多态性能实测</h1>
+    <p class="demo-desc">同一个 sumX 函数，分别喂「同形状」和「三种初始化顺序」的对象数组，各跑 3 遍真实计时。第一次慢是 JIT 热身（Ignition→TurboFan），之后多态通常慢 2~5 倍——IC 状态就在旁边显示。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button id="btn-run">▶ 跑对比测试（各 100 万次访问 × 3 遍）</button>
+      <span class="badge" id="status">空闲</span>
+    </div>
+    <div class="spread" style="margin-top:14px">
+      <div><div class="label">单态（同形状）耗时</div><div class="value-box" id="t-mono">--</div></div>
+      <div><div class="label">多态（三种形状）耗时</div><div class="value-box" id="t-poly">--</div></div>
+      <div><div class="label">慢多少倍</div><div class="big-num" id="ratio" style="font-size:28px">--</div></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">IC（内联缓存）状态推断</div>
+    <div class="value-box" id="ic-state" style="min-height:40px">运行测试后显示</div>
+    <div class="log" id="run-log" style="margin-top:10px"><span class="dim">--</span></div>
+    <div class="tip" style="margin-top:10px">原理（文章第四节）：同形状对象共享隐藏类，IC 是 monomorphic（形状→偏移，可内联）；三种初始化顺序产生三种隐藏类，IC 变 polymorphic（逐个比对）甚至 megamorphic（退回哈希查找）。</div>
+  </div>
+</div>
+
+<script>
+function sumX(objects) {
+  let s = 0
+  for (const o of objects) s += o.x
+  return s
+}
+
+const N = 1000000
+const log = document.getElementById('run-log')
+const statusEl = document.getElementById('status')
+
+function bench(objects) {
+  const t0 = performance.now()
+  sumX(objects)
+  return performance.now() - t0
+}
+
+document.getElementById('btn-run').onclick = () => {
+  statusEl.textContent = '生成数据中…'
+  log.innerHTML = ''
+  setTimeout(() => {
+    // 单态：相同顺序初始化 → 同一隐藏类
+    const mono = Array.from({ length: N }, () => ({ x: 1, y: 2 }))
+    // 多态：三种初始化顺序 → 三种隐藏类
+    const poly = Array.from({ length: N }, (_, i) =>
+      i % 3 === 0 ? { x: 1, y: 2 } : i % 3 === 1 ? { y: 2, x: 1 } : { x: 1, z: 2, y: 2 })
+
+    statusEl.textContent = '热身中…'
+    log.innerHTML = ''
+    setTimeout(() => {
+      const rows = []
+      // 各跑 3 遍：第 1 遍含 JIT 热身，后面遍历体现优化后的稳态
+      for (let round = 1; round <= 3; round++) {
+        const tm = bench(mono)
+        const tp = bench(poly)
+        rows.push({ round, tm, tp, ratio: (tp / tm).toFixed(1) })
+        log.innerHTML += `<div>第 ${round} 遍：单态 ${tm.toFixed(1)}ms ｜ 多态 ${tp.toFixed(1)}ms ｜ 慢 ${rows.at(-1).ratio}×</div>`
+      }
+      const stable = rows[2] // 用最后一遍（优化已稳定）做结论
+      document.getElementById('t-mono').textContent = stable.tm.toFixed(1) + ' ms'
+      document.getElementById('t-poly').textContent = stable.tp.toFixed(1) + ' ms'
+      document.getElementById('ratio').textContent = stable.ratio + '×'
+      document.getElementById('ic-state').textContent =
+        `sumX 内的 o.x 读取点：跑 mono 时 IC ≈ monomorphic（1 种形状，可内联）；` +
+        `跑 poly 时 IC ≈ polymorphic/megamorphic（3 种形状，逐个比对甚至退回哈希）`
+      log.innerHTML += '<div><span class="hot">结论：</span>第 1 遍最慢是 JIT 热身；稳态下多态明显更慢——给优化器喂「稳定的形状假设」是免费的性能。</div>'
+      statusEl.textContent = '完成 ✅'
+    }, 60)
+  }, 60)
+}
+</script>
+</body>
+</html>

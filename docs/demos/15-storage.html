@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 15：localStorage 存对象翻车与过期封装</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">浏览器系列 · Demo 15</span>
+    <h1>localStorage 存对象翻车与过期封装</h1>
+    <p class="demo-desc">开场题现场重演：直接 setItem 一个对象会变成 [object Object]；正确姿势是 JSON 进出。再点「存一个 3 秒过期的值」，体验文章第五节手写的过期读取。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">用户数据</div>
+    <div class="row" style="margin-top:8px">
+      <input id="in-name" value="qc" placeholder="姓名">
+      <input id="in-age" value="18" placeholder="年龄" type="number">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="ghost" id="btn-save-raw">❌ 直接存对象（翻车写法）</button>
+      <button id="btn-save-json">✅ JSON.stringify 后存</button>
+      <button class="ghost" id="btn-read">读出来看看</button>
+    </div>
+    <div class="value-box" id="raw-result" style="margin-top:12px">点击上面的按钮，结果会显示在这里</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">带过期时间的存储（TTL = 3 秒）</div>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-set-ttl">存一个 3 秒过期的 token</button>
+      <button id="btn-get-ttl">立刻读取（应命中）</button>
+      <button class="ghost" id="btn-get-ttl-later">等 3 秒后再读（应过期删除）</button>
+    </div>
+    <div class="value-box" id="ttl-result" style="margin-top:12px">--</div>
+    <div class="hint" style="margin-top:10px">实现就是文章第五节的 setWithExpire / getWithExpire：值里存 expire 时间戳，读取时校验，过期则 removeItem。</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">localStorage 原始内容（F12 → Application 面板也能看到）</div>
+    <div class="log" id="raw-log" style="margin-top:8px"><span class="dim">--</span></div>
+  </div>
+</div>
+
+<script>
+const rawResult = document.getElementById('raw-result')
+const ttlResult = document.getElementById('ttl-result')
+const rawLog = document.getElementById('raw-log')
+const inName = document.getElementById('in-name')
+const inAge = document.getElementById('in-age')
+
+function refreshLog() {
+  const all = { ...localStorage }
+  rawLog.innerHTML = Object.keys(all).length
+    ? Object.entries(all).map(([k, v]) => `<div><span class="dim">${k}</span> = ${v.replace(/</g, '&lt;')}</div>`).join('')
+    : '<span class="dim">（空）</span>'
+}
+refreshLog()
+
+function logLine(html) {
+  if (rawLog.firstElementChild && rawLog.firstElementChild.classList.contains('dim')) rawLog.innerHTML = ''
+  rawLog.insertAdjacentHTML('afterbegin', html)
+}
+
+// 翻车写法：API 只接受字符串，对象被隐式 toString
+document.getElementById('btn-save-raw').onclick = () => {
+  const user = { id: 1, name: inName.value || 'qc', age: Number(inAge.value) || 18 }
+  localStorage.setItem('user-raw', user) // 翻车点：隐式转换
+  rawResult.textContent = `存入 → 读出：${localStorage.getItem('user-raw')}（数据已丢失！）`
+  logLine(`<span class="hot">翻车</span>：user-raw = ${localStorage.getItem('user-raw')}`)
+}
+
+// 正确写法
+document.getElementById('btn-save-json').onclick = () => {
+  const user = { id: 1, name: inName.value || 'qc', age: Number(inAge.value) || 18 }
+  localStorage.setItem('user-json', JSON.stringify(user))
+  rawResult.textContent = `存入 JSON → JSON.parse 读出：${localStorage.getItem('user-json')}`
+  logLine(`正确：user-json = ${localStorage.getItem('user-json')}`)
+}
+
+document.getElementById('btn-read').onclick = () => {
+  rawResult.textContent = `user-raw = ${localStorage.getItem('user-raw')} ｜ user-json = ${localStorage.getItem('user-json')}`
+}
+
+// ---- 手写过期封装（文章第五节）----
+function setWithExpire(key, value, ttlMs) {
+  localStorage.setItem(key, JSON.stringify({ value, expire: Date.now() + ttlMs }))
+}
+function getWithExpire(key) {
+  const raw = localStorage.getItem(key)
+  if (!raw) return null
+  const { value, expire } = JSON.parse(raw)
+  if (Date.now() > expire) {
+    localStorage.removeItem(key)
+    return null
+  }
+  return value
+}
+
+document.getElementById('btn-set-ttl').onclick = () => {
+  setWithExpire('token', 'abc123xyz', 3000)
+  ttlResult.textContent = '已存入 token（3 秒后过期），快去读取'
+  logLine(`token = ${localStorage.getItem('token')}`)
+}
+document.getElementById('btn-get-ttl').onclick = () => {
+  const v = getWithExpire('token')
+  ttlResult.textContent = v ? `读到：${v}` : '已过期或不存在'
+  refreshLog()
+}
+document.getElementById('btn-get-ttl-later').onclick = () => {
+  ttlResult.textContent = '等待 3 秒中…'
+  setTimeout(() => {
+    const v = getWithExpire('token')
+    ttlResult.textContent = v ? `居然还在：${v}（可能点了不到 3 秒）` : '已过期，getWithExpire 自动删除了它 ✅'
+    refreshLog()
+  }, 3000)
+}
+</script>
+</body>
+</html>

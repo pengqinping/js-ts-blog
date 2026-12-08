@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 12：高频面试题自测</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 12</span>
+    <h1>高频面试题自测（8 题）</h1>
+    <p class="demo-desc">从前面 11 篇提炼的 8 道高频题，每题单选、答完立即判分并给一句话解析。做完全部 8 题，看看自己能对几道。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <div><div class="label">已答 / 总数</div><div class="value-box" id="answered">0 / 8</div></div>
+      <div><div class="label">答对</div><div class="big-num" id="score">0</div></div>
+      <div><div class="label">评价</div><div class="value-box" id="verdict" style="min-width:180px">先答题</div></div>
+    </div>
+  </div>
+
+  <div id="quiz"></div>
+
+  <div class="panel">
+    <div class="row">
+      <button class="ghost" id="btn-restart">重新开始</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const QUIZ = [
+  {
+    q: 'var x; 与 let y; 都在声明前读取，分别会发生什么？',
+    opts: ['都是 undefined', 'x 是 undefined，y 抛 ReferenceError', '都抛 ReferenceError', 'x 报错，y 是 undefined'],
+    a: 1,
+    why: 'var 提升并初始化为 undefined；let 处于 TDZ（暂时性死区），声明前访问直接抛错。',
+  },
+  {
+    q: '同步代码里：setTimeout(fn,0) 与 Promise.then(cb)，谁的回调先执行？',
+    opts: ['setTimeout 先（0ms）', 'Promise.then 先', '按注册顺序', '不确定'],
+    a: 1,
+    why: '微任务队列在每轮循环被「整体清空」，宏任务每轮只取一个——所以 then 先于 setTimeout。',
+  },
+  {
+    q: '闭包引用了外部变量，函数执行完后这些变量会被 GC 吗？',
+    opts: ['一定会回收', '一定不回收', '被闭包捕获的变量因仍被引用而不回收', '取决于变量是否用 var 声明'],
+    a: 2,
+    why: '闭包让 [[Environment]] 保有引用，可达就不会回收；这也是"闭包泄漏"判定的根因。',
+  },
+  {
+    q: '下面哪种写法 this 指向 user？const fn = user.say; fn()',
+    opts: ['指向 user', '指向 window（严格模式下 undefined）', '指向 fn', '报错'],
+    a: 1,
+    why: '把方法赋值给变量后再调用，丢失了隐式绑定的"宿主"，退化为默认绑定。',
+  },
+  {
+    q: 'Promise 已 resolve 后再注册 then，回调会执行吗？',
+    opts: ['不会，错过了', '会，拿到缓存的 resolved 值并立即入队执行', '会，但值是 undefined', '抛异常'],
+    a: 1,
+    why: 'then 必须检查状态：已决时不再排队等待，而是把回调连同缓存值直接入队微任务。',
+  },
+  {
+    q: 'async 函数内部执行到 await 时，函数本身做了什么？',
+    opts: ['阻塞主线程等待', '立即返回，返回值是 Promise；await 后续代码进入微任务', '切换到另一个线程', '暂停整个事件循环'],
+    a: 1,
+    why: 'await = then 的语法糖：async 函数在 await 处让出，返回 pending 的 Promise，后续代码是恢复回调（微任务）。',
+  },
+  {
+    q: '防抖与节流的本质区别是？',
+    opts: ['没有区别', '防抖认「最后一次」触发后延迟执行；节流保证「每段时间最多一次」', '防抖更省性能所以总是首选', '节流只能用于滚动事件'],
+    a: 1,
+    why: '防抖 = 每次触发重置定时器；节流 = 距上次执行不足间隔则丢弃。搜索联想用防抖，滚动/resize 用节流。',
+  },
+  {
+    q: 'TS 编译后，类型注解和 Pick/Partial 这些工具类型去哪了？',
+    opts: ['保留在 JS 里运行时校验', '全部被擦除；运行时需要等价逻辑（对象操作、校验）自己实现', '变成 Proxy 拦截', '变成装饰器'],
+    a: 1,
+    why: '类型系统是编译期的逻辑系统，产物 JS 里没有任何类型痕迹——所以运行时校验要靠 zod 这类库或手写。',
+  },
+]
+
+const quizEl = document.getElementById('quiz')
+let answered = 0, correct = 0
+const DONE = new Set()
+
+function render() {
+  quizEl.innerHTML = ''
+  QUIZ.forEach((item, qi) => {
+    const panel = document.createElement('div')
+    panel.className = 'panel'
+    panel.innerHTML = `<div class="label">第 ${qi + 1} 题</div><div style="margin:6px 0 10px;font-weight:600">${item.q}</div>`
+    const row = document.createElement('div')
+    row.className = 'row'
+    item.opts.forEach((opt, oi) => {
+      const b = document.createElement('button')
+      b.className = 'ghost'
+      b.textContent = opt
+      b.onclick = () => answer(panel, qi, oi, b)
+      row.appendChild(b)
+    })
+    panel.appendChild(row)
+    quizEl.appendChild(panel)
+  })
+}
+
+function answer(panel, qi, oi, btn) {
+  if (DONE.has(qi)) return
+  DONE.add(qi)
+  const item = QUIZ[qi]
+  const ok = oi === item.a
+  if (ok) correct++
+  answered++
+  document.getElementById('answered').textContent = `${answered} / ${QUIZ.length}`
+  document.getElementById('score').textContent = correct
+  ;[...panel.querySelectorAll('button')].forEach((b, i) => {
+    b.disabled = true
+    if (i === item.a) { b.className = ''; b.textContent = '✅ ' + b.textContent.replace('✅ ', '') }
+    else if (b === btn) b.className = 'danger'
+  })
+  const why = document.createElement('div')
+  why.className = ok ? 'tip' : 'hint'
+  why.style.marginTop = '10px'
+  why.textContent = (ok ? '答对了！' : '答错了。') + ' 解析：' + item.why
+  panel.appendChild(why)
+  if (answered === QUIZ.length) {
+    const v = document.getElementById('verdict')
+    v.textContent = correct === 8 ? '全对，面试稳了' : correct >= 6 ? '不错，查漏补缺' : '回炉对应篇目'
+  }
+}
+
+document.getElementById('btn-restart').onclick = () => {
+  DONE.clear(); answered = 0; correct = 0
+  document.getElementById('answered').textContent = '0 / 8'
+  document.getElementById('score').textContent = 0
+  document.getElementById('verdict').textContent = '先答题'
+  render()
+}
+render()
+</script>
+</body>
+</html>

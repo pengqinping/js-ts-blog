@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 380" font-family="PingFang SC, Microsoft YaHei, sans-serif">
+  <rect x="0" y="0" width="1080" height="380" fill="#ffffff"/>
+  <rect x="1.5" y="1.5" width="1077" height="377" rx="14" fill="#ffffff" stroke="#e5e7eb"/>
+  <text x="540" y="56" text-anchor="middle" font-size="24" font-weight="700" fill="#1f2937">渲染管线六阶段：改动越靠上游，重算的下游越多</text>
+
+  <!-- 六个阶段 -->
+  <g text-anchor="middle" font-size="16">
+    <rect x="40"  y="100" width="150" height="70" rx="10" fill="#eef2ff" stroke="#1d4ed8"/><text x="115" y="130" fill="#1d4ed8" font-weight="600">解析 HTML</text><text x="115" y="152" fill="#6b7280" font-size="13">→ DOM 树</text>
+    <rect x="220" y="100" width="150" height="70" rx="10" fill="#eef2ff" stroke="#1d4ed8"/><text x="295" y="130" fill="#1d4ed8" font-weight="600">解析 CSS</text><text x="295" y="152" fill="#6b7280" font-size="13">→ CSSOM</text>
+    <rect x="400" y="100" width="150" height="70" rx="10" fill="#eef2ff" stroke="#1d4ed8"/><text x="475" y="130" fill="#1d4ed8" font-weight="600">样式计算</text><text x="475" y="152" fill="#6b7280" font-size="13">→ 渲染树</text>
+    <rect x="580" y="100" width="150" height="70" rx="10" fill="#fee2e2" stroke="#dc2626"/><text x="655" y="130" fill="#b91c1c" font-weight="700">布局 Layout</text><text x="655" y="152" fill="#b91c1c" font-size="13">算几何，最贵</text>
+    <rect x="760" y="100" width="150" height="70" rx="10" fill="#fef3c7" stroke="#d97706"/><text x="835" y="130" fill="#92400e" font-weight="600">绘制 Paint</text><text x="835" y="152" fill="#92400e" font-size="13">生成绘制指令</text>
+    <rect x="940" y="100" width="120" height="70" rx="10" fill="#e3f7ed" stroke="#11844a"/><text x="1000" y="130" fill="#11844a" font-weight="600">合成</text><text x="1000" y="152" fill="#11844a" font-size="13">出像素</text>
+  </g>
+  <g stroke="#9ca3af" stroke-width="2" fill="#9ca3af">
+    <line x1="190" y1="135" x2="212" y2="135"/><path d="M 212 130 L 220 135 L 212 140 Z"/>
+    <line x1="370" y1="135" x2="392" y2="135"/><path d="M 392 130 L 400 135 L 392 140 Z"/>
+    <line x1="550" y1="135" x2="572" y2="135"/><path d="M 572 130 L 580 135 L 572 140 Z"/>
+    <line x1="730" y1="135" x2="752" y2="135"/><path d="M 752 130 L 760 135 L 752 140 Z"/>
+    <line x1="910" y1="135" x2="932" y2="135"/><path d="M 932 130 L 940 135 L 932 140 Z"/>
+  </g>
+
+  <!-- 三类改动 -->
+  <g text-anchor="middle" font-size="15">
+    <rect x="60" y="220" width="290" height="110" rx="10" fill="#fee2e2" fill-opacity="0.5" stroke="#dc2626"/>
+    <text x="205" y="252" fill="#b91c1c" font-weight="700">改几何：width / top / font-size</text>
+    <text x="205" y="278" fill="#7f1d1d" font-size="13">样式 → 布局 → 绘制 → 合成（全链重算）</text>
+    <text x="205" y="302" fill="#7f1d1d" font-size="13" font-weight="600">代价最大（Reflow）</text>
+
+    <rect x="395" y="220" width="290" height="110" rx="10" fill="#fef3c7" fill-opacity="0.5" stroke="#d97706"/>
+    <text x="540" y="252" fill="#92400e" font-weight="700">改外观：color / background</text>
+    <text x="540" y="278" fill="#78350f" font-size="13">样式 → 绘制 → 合成（跳过布局）</text>
+    <text x="540" y="302" fill="#78350f" font-size="13" font-weight="600">中等（Repaint）</text>
+
+    <rect x="730" y="220" width="290" height="110" rx="10" fill="#e3f7ed" fill-opacity="0.5" stroke="#11844a"/>
+    <text x="875" y="252" fill="#11844a" font-weight="700">transform / opacity</text>
+    <text x="875" y="278" fill="#14532d" font-size="13">仅合成线程的图层矩阵</text>
+    <text x="875" y="302" fill="#14532d" font-size="13" font-weight="600">最便宜（GPU 加速）</text>
+  </g>
+
+  <text x="540" y="358" text-anchor="middle" font-size="14" fill="#6b7280">动画只碰 transform / opacity —— 不用背属性清单，判断标准只有一条：改不改几何</text>
+</svg>

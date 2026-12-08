@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="面试终极综合题的完整答法：DNS 递归与缓存层级、TCP 三次握手与 TLS 握手、强缓存与协商缓存的决策链、Service Worker 的拦截优先级、HTML 流式解析到首帧上屏——把前面所有篇目的知识点串成一条时间线。">
+<title>引擎深入系列 04：从 URL 到像素的完整旅程 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../engine/index.html">引擎深入系列</a> / 引擎深入系列 04：从 URL 到像素的完整旅程</div>
+  <div class="article-head">
+    <span class="badge purple">高级</span>
+    <h1>引擎深入系列 04：从 URL 到像素的完整旅程</h1>
+    <p class="digest">面试终极综合题的完整答法：DNS 递归与缓存层级、TCP 三次握手与 TLS 握手、强缓存与协商缓存的决策链、Service Worker 的拦截优先级、HTML 流式解析到首帧上屏——把前面所有篇目的知识点串成一条时间线。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-一道-人人都会答一半-的题">开场：一道「人人都会答一半」的题</a><a href="#一-旅程总览-六段接力">一、旅程总览：六段接力</a><a href="#二-一张可量化的阶段耗时表">二、一张可量化的阶段耗时表</a><a href="#三-强缓存-vs-协商缓存-必须能脱口而出的对比">三、强缓存 vs 协商缓存：必须能脱口而出的对比</a><a href="#四-把问题答成体系-三层递进">四、把问题答成体系：三层递进</a><a href="#五-面试高频">五、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-一道-人人都会答一半-的题">开场：一道「人人都会答一半」的题</h2>
+<p>「在浏览器地址栏输入 URL 后发生了什么？」——答出「DNS、TCP、HTTP、渲染」只是及格线。真正拉开差距的是追问：</p>
+<ol>
+<li>DNS 在哪些地方有缓存？为什么 8.8.8.8 不是「根查询」？</li>
+<li>缓存命中时连网络都不用走，决策链是什么顺序？</li>
+<li>HTML 是「下载完再解析」还是「边下边解析」？首帧到底等谁？</li>
+</ol>
+<p>这一篇把前面多篇的知识点（多进程、CORS、存储、渲染、合成）串成一条完整时间线，并用一张「阶段耗时表」给出可量化的答法。</p>
+<h2 id="一-旅程总览-六段接力">一、旅程总览：六段接力</h2>
+<div class="code-block"><pre><code>输入 URL
+  → ① URL 解析与进程调度          （Browser 进程）
+  → ② 网络阶段：DNS → TCP → TLS   （Network Service 进程）
+  → ③ 缓存决策：SW → 磁盘 → 协商  （层层拦截）
+  → ④ 响应与导航提交              （Renderer 就绪）
+  → ⑤ 解析与渲染：DOM → 布局 → 绘制（Renderer 主线程）
+  → ⑥ 合成上屏                    （GPU 进程）</code></pre></div>
+<p><strong>① 进程调度</strong>：Browser 进程先检查这是不是安全 URL、该站点是否已有 Renderer 进程（Site Isolation 决定复用还是新建）。新开 Renderer 也是「旅程」的一部分——冷启动比复用慢。</p>
+<p><strong>② 网络阶段</strong>：DNS 的缓存层级从近到远：浏览器缓存 → 操作系统缓存 → 本地 hosts → 路由器 → ISP 递归服务器 → 根/顶级域/权威服务器。<strong>递归查询不是每次都到根</strong>——绝大多数命中上层缓存。之后 TCP 三次握手（1.5 RTT）+ TLS 1.3 握手（1 RTT，若复用会话则更快），还没发请求，<strong>延迟已经吃掉 2~3 个 RTT</strong>——这就是 CDN（就近接入）与 <code class="inline">preconnect</code> 资源提示存在的理由。</p>
+<p><strong>③ 缓存决策链</strong>（顺序很重要）：</p>
+<div class="code-block"><pre><code>Service Worker（fetch 事件可编程接管）
+  → Memory Cache（当前会话内存，速度最快，生命周期短）
+  → Disk Cache（磁盘，跨会话）
+      → 命中且未过期（强缓存：Cache-Control: max-age 内）→ 直接用，不发请求
+      → 过期 → 发条件请求（协商缓存：If-None-Match/ETag 或 If-Modified-Since）
+            → 304 Not Modified：只回头信息，本地副本继续用
+            → 200：新资源，重新存储</code></pre></div>
+<p><strong>④ 导航提交（Navigation Commit）</strong>：Browser 进程把响应交给 Renderer，地址栏的加载动画开始转——此刻用户「感觉页面开始了」，其实 DOM 一个都还没有。</p>
+<p><strong>⑤ 解析与渲染</strong>（渲染篇的六阶段）：关键点是 HTML <strong>流式解析</strong>——网络每送来一段字节就开始解析，遇到 <code class="inline">defer</code> JS 并行下载不阻塞，首帧不需要等全部资源。首屏 CSS 是例外：CSSOM 没构建完不渲染（防 FOUC）。</p>
+<p><strong>⑥ 合成上屏</strong>：Renderer 的合成线程把图层信息交给 GPU 进程，光栅化后贴到屏幕。首帧从「主线程开始解析」到「GPU 上屏」，性能篇的 LCP 指标就在这最后一段。</p>
+<h2 id="二-一张可量化的阶段耗时表">二、一张可量化的阶段耗时表</h2>
+<p>面试时给出量级感，比背流程更加分（100Mbps、RTT 50ms 的典型值）：</p>
+<div class="table-wrap"><table><thead><tr><th>阶段</th><th>无缓存</th><th>有强缓存</th><th>优化手段</th></tr></thead><tbody><tr><td>DNS</td><td>20~120ms</td><td>~0（缓存）</td><td>DNS 预解析、CDN、<code class="inline">dns-prefetch</code></td></tr><tr><td>TCP+TLS</td><td>2~2.5 RTT ≈ 100~150ms</td><td>~0（连接复用）</td><td><code class="inline">preconnect</code>、HTTP/2 连接复用、TLS 1.3</td></tr><tr><td>请求+响应</td><td>RTT + 资源大小/带宽</td><td>~0（磁盘缓存）</td><td>304 协商、CDN 边缘节点</td></tr><tr><td>HTML 解析+首帧</td><td>数十~数百 ms</td><td>同左（渲染不缓存）</td><td>defer JS、关键 CSS 内联、代码分割</td></tr></tbody></table></div>
+<p>结论一目了然：<strong>缓存命中的收益远大于任何渲染层优化</strong>——渲染阶段你省的是几十毫秒，缓存省的是几百毫秒的网络。</p>
+<h2 id="三-强缓存-vs-协商缓存-必须能脱口而出的对比">三、强缓存 vs 协商缓存：必须能脱口而出的对比</h2>
+<div class="table-wrap"><table><thead><tr><th></th><th>强缓存</th><th>协商缓存</th></tr></thead><tbody><tr><td>决策方</td><td><strong>浏览器</strong>自己判（不发请求）</td><td><strong>服务器</strong>判（要发一次请求）</td></tr><tr><td>头字段</td><td><code class="inline">Cache-Control: max-age</code>、<code class="inline">Expires</code>（旧）</td><td><code class="inline">ETag</code>/<code class="inline">If-None-Match</code>、<code class="inline">Last-Modified</code>/<code class="inline">If-Modified-Since</code></td></tr><tr><td>命中结果</td><td>200（from cache），零网络</td><td>304，回一个空 body（几百字节）</td></tr><tr><td>适用</td><td>带 hash 的静态资源（一年 max-age）</td><td><code class="inline">index.html</code> 等入口文件（<code class="inline">no-cache</code>）</td></tr></tbody></table></div>
+<p>工程惯例正好构成闭环：<strong>HTML 用协商缓存保证入口最新，HTML 引用的带 hash 静态资源用超长强缓存</strong>——发布新版本只换 HTML 里的引用路径，旧资源照样命中。</p>
+<h2 id="四-把问题答成体系-三层递进">四、把问题答成体系：三层递进</h2>
+<p>面试答这道题的推荐结构：</p>
+<ol>
+<li><strong>先给全景</strong>：进程调度 → 网络四步 → 缓存决策 → 流式解析渲染 → 合成上屏（体现架构视角）；</li>
+<li><strong>再给量化</strong>：网络阶段几百 ms、渲染阶段几十 ms → 所以优化优先级是缓存 &gt; 网络并行 &gt; 渲染（体现优先级判断）；</li>
+<li><strong>最后给钩子</strong>：主动引用自己掌握的细节——「比如强缓存和协商缓存的工程搭配」「比如首帧其实等的是 CSSOM 而不是全部 HTML」（体现深度）。</li>
+</ol>
+<h2 id="五-面试高频">五、面试高频</h2>
+<div class="table-wrap"><table><thead><tr><th>题目</th><th>一句话答法</th></tr></thead><tbody><tr><td>DNS 有哪些缓存层级</td><td>浏览器 → OS → hosts → 路由器 → ISP 递归 → 权威；递归查询大多命中上层缓存</td></tr><tr><td>三次握手为什么是三次</td><td>双方都要确认「自己的收发能力 + 对方的序列号」双向可达，两次无法防历史连接</td></tr><tr><td>强缓存与协商缓存顺序</td><td>先查缓存有效期（强缓存）→ 过期才发条件请求让服务器判（协商）→ 304 复用本地副本</td></tr><tr><td>Service Worker 在缓存链的哪一层</td><td>最外层：fetch 事件先于一切 HTTP 缓存，可编程决定走缓存还是网络</td></tr><tr><td>HTML 是怎么被解析的</td><td>流式解析：边收字节边建 DOM；defer JS 不阻塞，CSSOM 未就绪则不渲染</td></tr><tr><td>为什么首帧不等所有 JS</td><td>defer/async 并行下载、合成器可先上屏静态部分；真正阻塞渲染的是同步 CSS</td></tr><tr><td>这道题怎么答出体系感</td><td>全景流程 → 量级耗时 → 优化优先级（缓存&gt;网络&gt;渲染）→ 主动抛细节钩子</td></tr></tbody></table></div>
+<h2 id="小结">小结</h2>
+<ol>
+<li>从 URL 到像素是六个进程/阶段的接力，任何一段都可能被缓存短路——所以优化永远先问「能不能不走这段路」；</li>
+<li>网络阶段的开销主要是 RTT：CDN、preconnect、连接复用买的都是「距离与往返」；</li>
+<li>缓存决策链：SW → 内存 → 磁盘 → 协商缓存；强缓存给带 hash 静态资源、协商给入口 HTML 是标准搭配；</li>
+<li>渲染阶段是流式的：首帧不等全量 HTML 也不等 defer JS，等的是 CSSOM——这些细节是答出深度的地方。</li>
+</ol>
+<p>最后一篇，回到旅程的终点：像素是怎么真正「贴」到屏幕上的。合成线程和 GPU 在 Renderer 里各干什么，为什么主线程死循环时动画还能流畅——这个实验将在 Demo 里亲手做。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：从 URL 到像素时间线模拟器</h2><a class="demo-open" href="../demos/24-url-to-pixel.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/24-url-to-pixel.html" title="交互 Demo：从 URL 到像素时间线模拟器" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../engine/23-引擎03-V8垃圾回收.html">← 引擎深入系列 03：V8 垃圾回收</a>
+    <a class="next" href="../engine/25-引擎05-合成器与GPU.html">引擎深入系列 05：合成器与 GPU →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

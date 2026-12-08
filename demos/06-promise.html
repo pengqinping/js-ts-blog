@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 06：Promise 状态机</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .state { padding: 4px 16px; border-radius: 10px; font-weight: 800; }
+  .state.pending { background: #f0f1f3; color: #646a73; }
+  .state.fulfilled { background: #e3f7ed; color: #11844a; }
+  .state.rejected { background: #ffece8; color: #d8493b; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 06</span>
+    <h1>Promise 状态机</h1>
+    <p class="demo-desc">一个真实的 Promise 实例放在下面。重点玩三个规则：状态只能变一次；resolve 前注册的 then 会排队；resolve 后再注册的 then 会「缓存结果立即执行」。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <div><div class="label">当前状态</div><span class="state pending" id="state">pending</span></div>
+      <div><div class="label">最终值 / 失败原因</div><div class="value-box" id="value">--</div></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="btn-resolve">p.resolve('成功数据')</button>
+      <button class="danger" id="btn-reject">p.reject('出错了')</button>
+      <span class="hint" style="flex:1">先点一个试试——再点另一个会被忽略（状态只允许变一次）</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">then 注册时机实验</div>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-then-before">resolve 前注册 then</button>
+      <button id="btn-then-after">resolve 后注册 then（验证缓存）</button>
+      <button class="ghost" id="btn-chain">注册 then 链（传值/抛错/再返回）</button>
+    </div>
+    <div class="log" id="then-log" style="margin-top:10px"><span class="dim">--</span></div>
+    <div class="tip" style="margin-top:10px">「resolve 后注册」也应立即执行——这就是文章讲的 then 要先存进回调数组再检查状态的原因（缓存已决结果）。then 链的传值规则：返回普通值 → 下一个 then 拿到；抛错 → 跳到 catch。</div>
+  </div>
+</div>
+
+<script>
+let p, state
+const stateEl = document.getElementById('state')
+const valueEl = document.getElementById('value')
+const thenLog = document.getElementById('then-log')
+
+function setState(s, v) {
+  state = s
+  stateEl.textContent = s
+  stateEl.className = 'state ' + s
+  if (v !== undefined) valueEl.textContent = String(v)
+}
+function line(html) {
+  if (thenLog.firstElementChild && thenLog.firstElementChild.classList.contains('dim')) thenLog.innerHTML = ''
+  const d = document.createElement('div')
+  d.innerHTML = html
+  thenLog.appendChild(d)
+  thenLog.scrollTop = thenLog.scrollHeight
+}
+
+function reset() {
+  p = new Promise(() => {}) // 初始 pending，内部不可变
+  // 为了让 demo 可控，用带 resolve/reject 的版本
+  let res, rej
+  p = new Promise((resolve, reject) => { res = resolve; rej = reject })
+  p.resolve = res
+  p.reject = rej
+  setState('pending')
+  valueEl.textContent = '--'
+  thenLog.innerHTML = '<span class="dim">--</span>'
+}
+reset()
+
+document.getElementById('btn-resolve').onclick = () => {
+  p.resolve('成功数据')
+  setState('fulfilled', '成功数据')
+  line('<span class="hot">状态变更：pending → fulfilled</span>（再点 reject 将被忽略）')
+}
+document.getElementById('btn-reject').onclick = () => {
+  p.reject('出错了')
+  setState('rejected', '出错了')
+  line('<span class="hot">状态变更：pending → rejected</span>（再点 resolve 将被忽略）')
+}
+document.getElementById('btn-then-before').onclick = () => {
+  line('注册 then（resolve 前排队）…')
+  p.then((v) => line(`then 回调执行，拿到：${v}`), (e) => line(`catch 回调执行，原因：${e}`))
+}
+document.getElementById('btn-then-after').onclick = () => {
+  if (state === 'pending') { line('Promise 还没决，先去 resolve 一下再试'); return }
+  line('resolve 之后才注册 then…')
+  p.then((v) => line(`依然立即执行了！拿到缓存的值：${v}（这就是「缓存已决结果」）`))
+}
+document.getElementById('btn-chain').onclick = () => {
+  Promise.resolve(1)
+    .then((v) => { line(`then1 拿到 ${v}，返回 v + 1`); return v + 1 })
+    .then((v) => { line(`then2 拿到 ${v}，抛出错误`); throw new Error('链上抛的错') })
+    .catch((e) => { line(`catch 兜住：<span class="hot">${e.message}</span>，返回 '已恢复'`); return '已恢复' })
+    .then((v) => line(`then3 拿到：${v}（catch 返回普通值后链条继续走 fulfilled）`))
+}
+</script>
+</body>
+</html>

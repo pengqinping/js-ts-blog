@@ -19,13 +19,34 @@ js-ts-blog/
 ├── 10-类型体操方法论.md               # 递归 / 元组 / infer / 模板字面量
 ├── 11-TS编译器架构.md                 # tsc 五阶段 / tsconfig 精要
 ├── 12-面试题精编与知识收束.md         # 35 道高频题 + 三轮复习法
-├── images/                            # 29 张 PNG（封面×13 + 正文图×16）
+├── 13-浏览器01-DOM树与节点操作.md     # 浏览器系列：DOM/BOM、文本节点陷阱、DocumentFragment
+├── 14-浏览器02-事件机制与事件委托.md  # 事件流三阶段、委托手写、passive、CustomEvent
+├── 15-浏览器03-浏览器存储全景.md      # Cookie/Web Storage/IndexedDB 对比与选型
+├── 16-浏览器04-网络请求与跨域.md      # fetch 模型、CORS 预检、并发控制手写
+├── 17-浏览器05-渲染管线.md            # 六阶段、重排重绘合成、defer/async、强制同步布局
+├── 18-浏览器06-性能优化与WebVitals.md # LCP/INP/CLS、资源提示、懒加载手写
+├── 19-浏览器07-浏览器安全.md          # 同源策略、XSS/CSRF、CSP/SameSite
+├── 20-浏览器08-进阶能力与跨端原理.md  # Web Components、Service Worker、JSBridge/小程序
+├── 21-引擎01-浏览器多进程架构.md      # 引擎系列：Chromium 进程图、site isolation、IPC
+├── 22-引擎02-V8执行管线.md            # Ignition/Sparkplug/TurboFan、隐藏类、IC、Deopt
+├── 23-引擎03-V8垃圾回收.md            # Scavenger、三色标记、写屏障、WeakMap/Ephemeron
+├── 24-引擎04-从URL到像素.md           # DNS/TLS、缓存决策链、流式解析、量化耗时表
+├── 25-引擎05-合成器与GPU.md           # 合成线程、图层、瓦片、checkerboard、GPU 上屏
+├── 26-引擎06-浏览器内核版图与兼容性.md # WebKit/Blink/Gecko 系谱、WKWebView/小程序内核、兼容四件套
+├── package.json                       # npm scripts：build / sync / check / serve / dev
+├── blog.config.mjs                    # 站点配置（系列、主题、图片重写）
+├── blog/                              # 构建器：build.mjs + sync-content.mjs + content-meta.mjs
+├── content/                           # 站点文章副本（npm run sync 从根目录 md 自动生成，勿手改）
+├── demos/                             # 27 个交互 Demo 源码（纯原生 JS，每篇一个）
+├── docs/                              # 站点构建产物（npm run build 生成，可随时删除）
+├── images/                            # 封面与正文图（PNG + SVG）
 └── diagrams/                          # 图示 HTML 源稿（可改后重截）
 ```
 
 - 每篇 md 均带公众号 frontmatter（标题/摘要/封面/theme: tech），已通过 `wx.mjs preflight` 全量自检。
 - **发布前唯一待办**：把 frontmatter 里的封面确认一遍，并在公众号后台确认作者署名（frontmatter 未写 author，发布时可手动填，或给每篇加一行 `author: 你的名字`，≤16 字）。
 - 图片为相对路径引用，**md 与 images/ 必须保持同级目录移动**。
+- **浏览器系列（13–20）新增**：正文已完成；`images/13~20-cover.png` 与正文配图尚未生成，发布前需按第四节的 diagrams 规范补齐（该系列正文里的 `![...]` 引用即所需图）。
 
 ## 一、微信公众号（wechat-publish skill）
 
@@ -64,8 +85,32 @@ node ~/.agents/skills/wechat-publish/scripts/finish.mjs --title "执行上下文
 - 图示源稿在 `diagrams/NN.html`（无外部依赖，浏览器直接打开）。
 - 修改后重截：起本地服务 `python3 -m http.server 8477`，浏览器打开对应页，对 `figure[data-id="xxx"]` 元素截图，覆盖 `images/` 同名文件。
 - 图示统一规范：宽 1080px，白底卡片，蓝色 #1d4ed8 主色 + 琥珀 #fbbf24 强调，页脚带系列编号。
+- 浏览器系列的 `14-flow.svg` / `17-pipeline.svg` 为手写 SVG 图示，直接改源码即可。
 
-## 五、内容基线
+## 五、静态博客站（static-blog-builder）
+
+```bash
+npm run build     # 同步 content/ 副本 + 构建站点 → docs/
+npm run check     # 全站相对链接校验
+npm run serve     # 本地预览 http://localhost:8478
+npm run dev       # build + serve 一条龙
+```
+
+**源与产物的关系（谁是真源、谁是生成物）：**
+
+| 目录 | 角色 | 维护方式 |
+|---|---|---|
+| 根目录 `00~26-*.md` | **唯一真源**（公众号原稿，frontmatter 纯净） | 改文章只改这里 |
+| `content/js-ts` `content/browser` `content/engine` | 生成物（root 副本 + 站点元数据） | `npm run sync` 自动生成，**不要手改** |
+| `demos/` | **Demo 源码**（27 个交互 Demo） | 手动维护 |
+| `docs/` | 站点构建产物 | `npm run build` 生成，可随时删除重建 |
+| `blog/content-meta.mjs` | 站点元数据中心（level/demo/demoTitle） | 新文章配 Demo 时在这里登记一行 |
+
+- 工作流：改 root 原文或 demos → `npm run build`（自动 sync + 构建）→ `npm run serve` 预览。
+- Demo 为纯原生 JS 实现（无 Vue/CDN 依赖），每个对应一篇文章的一个知识点。
+- 部署 GitHub Pages：docs/ 提交到 main 分支，Pages 源选 main / docs（已自动生成 .nojekyll）。
+
+## 六、内容基线
 
 - 语法基线 ECMAScript 2023；Node 20 LTS；TypeScript 5.x。
 - 引擎/编译器源码均为「概念级简化示意」，已在文中标注；建议追更时对齐读者当前稳定版本。

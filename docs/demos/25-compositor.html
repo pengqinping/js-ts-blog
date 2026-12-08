@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 25：阻塞主线程，动画照跑</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .stage { position: relative; height: 90px; background: #f7f8fa; border-radius: 8px; overflow: hidden; margin-top: 10px; }
+  .box-c { position: absolute; top: 20px; left: 10px; width: 44px; height: 44px; border-radius: 8px; background: #42b883; animation: slide-c 2s linear infinite alternate; }
+  @keyframes slide-c { from { transform: translateX(0) } to { transform: translateX(60vw); } }
+  .stage { container-type: inline-size; }
+  .box-main { position: absolute; top: 20px; right: 10px; width: 44px; height: 44px; border-radius: 8px; background: #4a90ff; }
+  .legend { display: flex; gap: 16px; margin-top: 10px; font-size: 12px; color: #646a73; }
+  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+  .frozen-note { color: #d8493b; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">引擎系列 · Demo 25</span>
+    <h1>阻塞主线程，动画照跑</h1>
+    <p class="demo-desc">绿方块是 CSS transform 动画（合成线程，文章开场实验的主角），蓝方块是 JS 逐帧改 right（每帧都需要主线程）。点「阻塞主线程 3 秒」——绿的继续跑，蓝的当场冻结。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button class="danger" id="btn-block">💥 阻塞主线程 3 秒</button>
+      <span class="badge" id="status">主线程空闲</span>
+    </div>
+    <div class="stage">
+      <div class="box-c"></div>
+      <div class="box-main" id="box-main"></div>
+    </div>
+    <div class="legend">
+      <span><span class="dot" style="background:#42b883"></span>CSS transform 动画（合成线程驱动）</span>
+      <span><span class="dot" style="background:#4a90ff"></span>JS 逐帧改 right（主线程驱动）<span class="frozen-note" id="frozen" style="display:none"> ← 冻结中</span></span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">逐帧计数（rAF 回调跑在主线程上——阻塞期间一个都不会增加）</div>
+    <div class="row" style="margin-top:8px">
+      <div><div class="label">rAF 帧计数（主线程）</div><div class="big-num" id="raf-count" style="font-size:26px">0</div></div>
+      <div><div class="label">阻塞期间错过的帧</div><div class="value-box" id="missed">--</div></div>
+    </div>
+    <div class="tip" style="margin-top:10px">绿方块之所以还能动：它的每一帧只是「合成线程更新图层矩阵 → 提交 GPU」，瓦片早已栅格化好，主线程根本不在关键路径上。蓝方块的每一帧都要主线程重排重绘——主线程忙，它就死。这就是渲染篇「动画只用 transform/opacity」的最终解释。</div>
+  </div>
+</div>
+
+<script>
+const boxMain = document.getElementById('box-main')
+const rafCountEl = document.getElementById('raf-count')
+const statusEl = document.getElementById('status')
+const frozenEl = document.getElementById('frozen')
+const missedEl = document.getElementById('missed')
+
+let frames = 0
+let lastFrameTime = performance.now()
+
+// 蓝方块：JS 逐帧动画（故意用 right —— 布局属性，最坏写法）
+function animateMain() {
+  frames++
+  rafCountEl.textContent = frames
+  const now = performance.now()
+  const t = (now / 1200) % 2
+  const stage = boxMain.parentElement
+  const x = t < 1 ? t : 2 - t
+  boxMain.style.right = (10 + x * (stage.clientWidth - 120)) + 'px'
+  requestAnimationFrame(animateMain)
+}
+requestAnimationFrame(animateMain)
+
+// 每秒统计"错过了多少帧"（60fps 期望下）
+setInterval(() => {
+  const now = performance.now()
+  const elapsed = (now - lastFrameTime) / 1000
+  const expected = Math.round(elapsed * 60)
+  const missed = Math.max(0, expected - frames)
+  missedEl.textContent = frames < expected ? `${missed} 帧（掉帧）` : '0 帧 ✅'
+  frames = 0
+  lastFrameTime = now
+}, 1000)
+
+document.getElementById('btn-block').onclick = () => {
+  statusEl.textContent = '主线程阻塞中…'
+  frozenEl.style.display = 'inline'
+  setTimeout(() => {
+    const start = performance.now()
+    while (performance.now() - start < 3000) {
+      // 故意空转 3 秒：主线程上的一切（rAF、布局、绘制记录）全部停摆
+    }
+    statusEl.textContent = '阻塞结束'
+    frozenEl.style.display = 'none'
+  }, 100)
+}
+</script>
+</body>
+</html>

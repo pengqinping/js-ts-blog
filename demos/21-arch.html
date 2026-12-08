@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 21：多进程协作消息流模拟器</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .procs { display: flex; gap: 10px; flex-wrap: wrap; }
+  .proc { flex: 1; min-width: 150px; border: 2px solid #dcdfe6; border-radius: 10px; padding: 12px; background: #fff; transition: all .3s; }
+  .proc h4 { margin: 0 0 6px; font-size: 13px; }
+  .proc .label { font-size: 11px; }
+  .proc.busy { border-color: #d97706; background: #fef3c7; transform: translateY(-3px); }
+  .proc.done { border-color: #42b883; background: #e3f7ed; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">引擎系列 · Demo 21</span>
+    <h1>多进程协作消息流模拟器</h1>
+    <p class="demo-desc">点击「访问页面」，按真实顺序高亮 Browser → Network → Renderer → GPU 四个进程，log 显示它们之间传了什么 IPC 消息——对应文章第二、四节。</p>
+  </div>
+
+  <div class="panel">
+    <div class="procs">
+      <div class="proc" id="p-browser"><h4>🖥 Browser 进程</h4><div class="label">UI / 调度 / 唯一可上屏</div></div>
+      <div class="proc" id="p-network"><h4>🌐 Network 进程</h4><div class="label">DNS / TCP / TLS / HTTP</div></div>
+      <div class="proc" id="p-renderer"><h4>📄 Renderer 进程</h4><div class="label">JS / DOM / 布局（沙箱）</div></div>
+      <div class="proc" id="p-gpu"><h4>🎮 GPU 进程</h4><div class="label">光栅化 / 合成 / 上屏</div></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="btn-go">▶ 访问 site-a.com</button>
+      <button class="ghost" id="btn-crash">💥 模拟 Renderer 崩溃</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">IPC 消息流（按真实时序）</div>
+    <div class="log" id="ipc-log" style="margin-top:8px"><span class="dim">--</span></div>
+    <div class="hint" style="margin-top:10px">注意消息流里没有一个页面绘制调用来自 Renderer 直接上屏——Renderer 只提交「合成结果」，上屏永远由 Browser/GPU 完成（文章第一节的关键细节）。</div>
+  </div>
+</div>
+
+<script>
+const log = document.getElementById('ipc-log')
+const procs = {
+  browser: document.getElementById('p-browser'),
+  network: document.getElementById('p-network'),
+  renderer: document.getElementById('p-renderer'),
+  gpu: document.getElementById('p-gpu'),
+}
+
+function step(msg, procKey, cls) {
+  return new Promise((resolve) => {
+    if (procs[procKey]) {
+      Object.values(procs).forEach((p) => p.classList.remove('busy'))
+      procs[procKey].classList.add('busy')
+    }
+    const d = document.createElement('div')
+    if (cls) d.className = cls
+    d.innerHTML = msg
+    if (log.firstElementChild && log.firstElementChild.classList.contains('dim')) log.innerHTML = ''
+    log.appendChild(d)
+    log.scrollTop = log.scrollHeight
+    setTimeout(resolve, 700)
+  })
+}
+
+let crashed = false
+document.getElementById('btn-go').onclick = async () => {
+  crashed = false
+  log.innerHTML = ''
+  Object.values(procs).forEach((p) => p.classList.remove('done', 'busy'))
+
+  await step('Browser：解析 URL，按 Site Isolation 检查 site-a.com → 新建/复用 Renderer 进程', 'browser')
+  await step('IPC → Network 进程：发起请求（DNS → TCP → TLS → HTTP）', 'network')
+  await step('Network：收到响应头，确认 content-type: text/html', 'network')
+  await step('IPC → Browser：响应就绪，提交导航（Navigation Commit）', 'browser')
+  if (crashed) return
+  await step('IPC → Renderer：开始流式解析 HTML、构建 DOM、执行 JS、布局与 Paint 记录', 'renderer')
+  await step('Renderer → IPC：提交合成结果（图层树 + 变换矩阵），主线程工作告一段落', 'renderer')
+  await step('GPU：栅格化瓦片、按矩阵拼装图层 → 上屏 🎉', 'gpu')
+  Object.values(procs).forEach((p) => p.classList.add('done'))
+  Object.values(procs).forEach((p) => p.classList.remove('busy'))
+  log.insertAdjacentHTML('beforeend', '<div><span class="hot">页面完成！</span>全程 4 次跨进程往返——「一切皆异步 IPC」的架构成本可见一斑。</div>')
+}
+
+document.getElementById('btn-crash').onclick = () => {
+  crashed = true
+  procs.renderer.style.borderColor = '#f54a45'
+  procs.renderer.style.background = '#ffece8'
+  log.insertAdjacentHTML('beforeend', '<div><span class="hot">💥 Renderer 崩溃！</span>标签页显示「喔唷，崩溃啦」——但 Browser / Network / GPU 都活着，其他标签页毫发无损。这就是多进程的稳定性。</div>')
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="一段 HTML 是怎么变成屏幕上的像素的？拆解 DOM→CSSOM→样式计算→布局→绘制→合成六阶段，重排重绘合成的触发条件与代价排序、defer 与 async 的加载时序差异、为什么 transform 动画比 top 流畅，附强制同步布局的实测代码。">
+<title>浏览器深入系列 05：渲染管线 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../browser/index.html">浏览器深入系列</a> / 浏览器深入系列 05：渲染管线</div>
+  <div class="article-head">
+    <span class="badge blue">进阶</span>
+    <h1>浏览器深入系列 05：渲染管线</h1>
+    <p class="digest">一段 HTML 是怎么变成屏幕上的像素的？拆解 DOM→CSSOM→样式计算→布局→绘制→合成六阶段，重排重绘合成的触发条件与代价排序、defer 与 async 的加载时序差异、为什么 transform 动画比 top 流畅，附强制同步布局的实测代码。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-两个-看起来等效-的动画">开场：两个「看起来等效」的动画</a><a href="#一-渲染管线六阶段">一、渲染管线六阶段</a><a href="#二-重排-重绘-合成-一张决策表">二、重排、重绘、合成：一张决策表</a><a href="#三-脚本-css-与渲染的时序">三、脚本、CSS 与渲染的时序</a><a href="#四-强制同步布局-性能问题的头号惯犯">四、强制同步布局：性能问题的头号惯犯</a><a href="#五-合成层与-凭什么-提升">五、合成层与「凭什么」提升</a><a href="#六-面试高频">六、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-两个-看起来等效-的动画">开场：两个「看起来等效」的动画</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 方案 A：动画 top
+box.style.transition = 'top 1s'
+box.style.top = '100px'   // 性能差：掉帧
+
+// 方案 B：动画 transform
+box.style.transition = 'transform 1s'
+box.style.transform = 'translateY(100px)' // 性能好：满帧</code></pre></div>
+<p>两者视觉效果一样，性能差几倍到几十倍。原因藏在渲染管线的结构里：<strong>方案 A 每帧都要重新布局，方案 B 跳过了布局甚至绘制</strong>。这一篇把「HTML → 像素」的流水线拆开，你就再也不用背「哪些属性会引起重排」的表格了——<strong>自己推就行</strong>。</p>
+<h2 id="一-渲染管线六阶段">一、渲染管线六阶段</h2>
+<p><img src="../assets/images/17-pipeline.svg" alt="渲染管线六阶段" loading="lazy"></p>
+<ol>
+<li><strong>解析 HTML → DOM 树</strong>：字节 → 字符 → token → 节点 → 树。解析途中遇到 CSS/JS 有特殊的调度规则（见第三节）；</li>
+<li><strong>解析 CSS → CSSOM</strong>：样式规则树。<code class="inline">&lt;style&gt;</code> 内联直接解析，外链 CSS 下载完才能继续构建 CSSOM；</li>
+<li><strong>样式计算（Style / Recalculate Style）</strong>：把 DOM + CSSOM 合成<strong>渲染树</strong>——每个可见节点算出最终样式。注意 <code class="inline">display: none</code> 的节点不在渲染树里，而 <code class="inline">visibility: hidden</code> 在（占位但不绘制）；</li>
+<li><strong>布局（Layout / Reflow）</strong>：计算每个节点的<strong>几何信息</strong>——位置与大小。这是整个管线里最贵的同步计算；</li>
+<li><strong>绘制（Paint / Repaint）</strong>：把几何信息变成绘制指令列表（填充、文字、阴影…），产出图层；</li>
+<li><strong>合成（Composite）</strong>：合成线程把各图层合并成最终画面。<strong>transform/opacity 在这一层处理，不回主线程</strong>。</li>
+</ol>
+<p>性能问题的第一性原理就是这张图：<strong>改动发生在越靠前的阶段，连锁重算的下游越多，代价越大</strong>。</p>
+<h2 id="二-重排-重绘-合成-一张决策表">二、重排、重绘、合成：一张决策表</h2>
+<p>改动不同属性，触发的下游链不同：</p>
+<div class="table-wrap"><table><thead><tr><th>改动</th><th>触发链</th><th>代价</th></tr></thead><tbody><tr><td>几何属性：<code class="inline">width/height/top/left/margin/font-size</code></td><td>样式 → <strong>布局</strong> → 绘制 → 合成</td><td>最贵（Reflow）</td></tr><tr><td>外观属性：<code class="inline">color/background/visibility/box-shadow</code></td><td>样式 → <strong>绘制</strong> → 合成</td><td>中等（Repaint）</td></tr><tr><td><code class="inline">transform / opacity</code></td><td><strong>仅合成</strong></td><td>最便宜（GPU 加速）</td></tr></tbody></table></div>
+<p>推演规则：改 <code class="inline">width</code> 会改变元素自身尺寸 → 影响子元素位置 → 布局必须重算；改 <code class="inline">color</code> 不动几何 → 只需重画；<code class="inline">transform</code> 的位移/缩放发生在<strong>合成阶段的图层矩阵</strong>上 → 主线程布局绘制全部跳过。这就是开场题方案 B 快的完整解释。</p>
+<p>由此记住经典结论：<strong>动画优先用 <code class="inline">transform</code> 和 <code class="inline">opacity</code></strong>，避免动画 <code class="inline">top/left/width/height</code>。触发重排的完整属性清单不用背，判断标准就一条：<strong>这个属性的改动会不会改变任何元素的几何</strong>。</p>
+<h2 id="三-脚本-css-与渲染的时序">三、脚本、CSS 与渲染的时序</h2>
+<p>渲染管线和资源加载的交互规则，是另一个高频考点：</p>
+<div class="code-block"><div class="code-lang">html</div><pre><code class="language-xml">&lt;script src="a.js"&gt;&lt;/script&gt;          &lt;!-- ① 同步：暂停 HTML 解析，下载并执行 --&gt;
+&lt;script src="b.js" defer&gt;&lt;/script&gt;    &lt;!-- ② defer：并行下载，DOM 解析完后按序执行，DOMContentLoaded 之前 --&gt;
+&lt;script src="c.js" async&gt;&lt;/script&gt;    &lt;!-- ③ async：并行下载，下载完立即执行（顺序不保证） --&gt;</code></pre></div>
+<ul>
+<li><strong>同步 script 会阻塞 HTML 解析</strong>——因为脚本可能 <code class="inline">document.write</code> 改变 DOM 结构，浏览器不敢赌。所以历史上说「script 放 body 底部」，现代写法是「加 <code class="inline">defer</code> 放 head」；</li>
+<li><strong>CSS 不阻塞 DOM 解析，但阻塞渲染</strong>：浏览器会「不完整渲染」，等你看到页面时样式是齐的——这叫 FOUC 防护。同时 CSS 阻塞<strong>其后</strong> JS 的执行（JS 可能读取样式，必须等 CSSOM 就绪）；</li>
+<li><strong><code class="inline">DOMContentLoaded</code> 在 defer 脚本执行完后触发</strong>，所以 defer 脚本里可以安全查 DOM。</li>
+</ul>
+<p>时序记忆：<strong>async 各跑各的（乱序），defer 排队等 DOM（保序）</strong>。</p>
+<h2 id="四-强制同步布局-性能问题的头号惯犯">四、强制同步布局：性能问题的头号惯犯</h2>
+<p>前面 DOM 篇预告过的机制，这里给出完整模型。浏览器把布局计算<strong>延迟批量执行</strong>到「下一帧渲染前」，但读几何属性会强制它提前算：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// Layout Thrashing：一帧里布局计算 N 次
+const list = document.querySelectorAll('.item')
+list.forEach((el) =&gt; {
+  const top = el.offsetTop        // 读 → 强制立即布局
+  el.style.transform = `translateY(${top}px)` // 写 → 布局失效
+})</code></pre></div>
+<p><strong>修复方案：读写分离批处理</strong>：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 先把所有「读」攒完（只强制布局 1 次），再统一「写」
+const tops = [...list].map((el) =&gt; el.offsetTop)
+;[...list].forEach((el, i) =&gt; {
+  el.style.transform = `translateY(${tops[i]}px)`
+})</code></pre></div>
+<p>DevTools 的 Performance 面板里，紫色 Layout 条密集出现、旁边标着「Forced reflow」就是这一类问题的铁证。这个模式反过来也催生了 rAF 批处理：把「写」放进 <code class="inline">requestAnimationFrame</code>，天然对齐帧边界。</p>
+<h2 id="五-合成层与-凭什么-提升">五、合成层与「凭什么」提升</h2>
+<p><code class="inline">transform: translateZ(0)</code> 这类「黑魔法」的原理是<strong>把元素提升为独立合成层</strong>（GPU 图层），后续动画只在合成线程跑。但层数不是免费的：每个层占显存、层与层要合并，<strong>盲目提升反而更慢</strong>。现代浏览器的策略：</p>
+<ul>
+<li>有 <code class="inline">transform</code>/<code class="inline">opacity</code> 动画的元素<strong>自动</strong>提升，无需手动 hack；</li>
+<li><code class="inline">will-change: transform</code> 是给浏览器的「预告」，用在确实要动画的元素上，用完移除；</li>
+<li>判断动画是否真的走合成：DevTools → Rendering → Paint flashing（绿色闪烁 = 发生绘制）。</li>
+</ul>
+<h2 id="六-面试高频">六、面试高频</h2>
+<div class="table-wrap"><table><thead><tr><th>题目</th><th>一句话答法</th></tr></thead><tbody><tr><td>渲染管线完整流程</td><td>解析 HTML→DOM，解析 CSS→CSSOM，样式计算合成渲染树，布局算几何，绘制出指令，合成出像素</td></tr><tr><td>重排和重绘的区别</td><td>重排（布局）重算几何且必然连带重绘，代价最大；重绘只重画外观；合成只动图层不进主线程</td></tr><tr><td>为什么 transform 动画流畅</td><td>走合成线程的图层矩阵，跳过布局与绘制，不受主线程 JS 阻塞</td></tr><tr><td>defer 与 async 的区别</td><td>都并行下载；defer 在 DOM 解析完后按序执行（DOMContentLoaded 前），async 下载完立即乱序执行</td></tr><tr><td>script 为什么阻塞 HTML 解析</td><td>脚本可能 document.write 修改 DOM；CSS 不阻塞解析但阻塞渲染</td></tr><tr><td>什么是强制同步布局</td><td>读 offsetTop 等几何属性迫使布局立即执行，读写交替循环导致布局计算 N 次</td></tr><tr><td>display:none 与 visibility:hidden 在渲染上的区别</td><td>前者不进渲染树不占空间；后者在渲染树中占位只是不绘制</td></tr></tbody></table></div>
+<h2 id="小结">小结</h2>
+<ol>
+<li>渲染管线六阶段是一条「下游重算链」：改动越靠上游阶段，重算范围越大，这就是性能差异的根源；</li>
+<li>重排 &gt; 重绘 &gt; 合成的代价排序不用背，用「改几何还是改外观」一条规则推出来；</li>
+<li>script 同步阻塞解析、CSS 阻塞渲染、defer 保序等 DOM、async 乱序先行；</li>
+<li>性能优化的最大抓手：读写分离消灭强制同步布局，动画只碰 <code class="inline">transform</code>/<code class="inline">opacity</code>。</li>
+</ol>
+<p>下一篇从「为什么慢」转向「怎么量化」：Web Vitals 三大指标、首屏优化的资源加载策略、以及面试常考的图片懒加载手写。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：top 动画 vs transform 动画帧率实测</h2><a class="demo-open" href="../demos/17-render.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/17-render.html" title="交互 Demo：top 动画 vs transform 动画帧率实测" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../browser/16-浏览器04-网络请求与跨域.html">← 浏览器深入系列 04：网络请求与跨域</a>
+    <a class="next" href="../browser/18-浏览器06-性能优化与WebVitals.html">浏览器深入系列 06：性能优化与 Web Vitals →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

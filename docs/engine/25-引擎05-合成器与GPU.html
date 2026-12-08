@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="主线程死循环 3 秒，页面动画为什么还能流畅？拆解 Renderer 内部的主线程与合成线程分工、图层树与提升规则、光栅化与瓦片（tiling）、GPU 合成上屏的全过程，以及 checkerboard 白屏闪烁的成因——附可亲手实验的主线程阻塞对照 Demo。">
+<title>引擎深入系列 05：合成器与 GPU · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../engine/index.html">引擎深入系列</a> / 引擎深入系列 05：合成器与 GPU</div>
+  <div class="article-head">
+    <span class="badge purple">高级</span>
+    <h1>引擎深入系列 05：合成器与 GPU</h1>
+    <p class="digest">主线程死循环 3 秒，页面动画为什么还能流畅？拆解 Renderer 内部的主线程与合成线程分工、图层树与提升规则、光栅化与瓦片（tiling）、GPU 合成上屏的全过程，以及 checkerboard 白屏闪烁的成因——附可亲手实验的主线程阻塞对照 Demo。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-一个-违反直觉-的实验">开场：一个「违反直觉」的实验</a><a href="#一-renderer-内部的线程分工">一、Renderer 内部的线程分工</a><a href="#二-图层树-谁有资格成为独立图层">二、图层树：谁有资格成为独立图层</a><a href="#三-瓦片与-checkerboard-上屏速度的取舍">三、瓦片与 Checkerboard：上屏速度的取舍</a><a href="#四-一帧的完整旅程-主线程空闲-vs-忙碌对照">四、一帧的完整旅程（主线程空闲 vs 忙碌对照）</a><a href="#五-面试高频">五、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-一个-违反直觉-的实验">开场：一个「违反直觉」的实验</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 点击按钮后执行：
+const start = performance.now()
+while (performance.now() - start &lt; 3000) {
+  // 阻塞主线程整整 3 秒
+}</code></pre></div>
+<p>阻塞期间：一个 JS 逐帧改 <code class="inline">left</code> 的动画<strong>冻住了</strong>；但一个 CSS <code class="inline">transform</code> 动画<strong>依然丝滑</strong>。</p>
+<p>不是玄学——是 Renderer 进程里的<strong>合成线程（Compositor Thread）根本不归主线程管</strong>。这一篇拆开渲染篇的最后一层：主线程算完之后，像素到底怎么上屏。</p>
+<h2 id="一-renderer-内部的线程分工">一、Renderer 内部的线程分工</h2>
+<p>渲染篇说过渲染管线六阶段，落到线程上是这样的分工：</p>
+<div class="code-block"><pre><code>主线程（Main Thread）              合成线程（Compositor Thread）
+├─ JS 执行                        ├─ 滚动处理（scroll）
+├─ DOM / 样式计算                  ├─ transform/opacity 动画
+├─ 布局 Layout                    ├─ 图层合成（按 GPU 命令拼装）
+└─ Paint 记录（生成绘制指令）       └─ 直接向 GPU 提交
+        ↓ 绘制指令
+   栅格化工作线程（Raster Threads）→ 位图瓦片
+        ↓
+   GPU 进程合成上屏</code></pre></div>
+<p><strong>关键设计：主线程把「绘制指令」交给栅格化线程做成位图瓦片，之后像素层面的事就与主线程无关了。</strong> 合成线程拿着「一堆已经画好的瓦片 + 每个图层的位置/变换矩阵」就能拼出任意一帧——而拼装一帧只是矩阵运算，快到可以每帧都做。</p>
+<p>由此推出本篇的核心结论：</p>
+<ol>
+<li><strong>滚动不需要主线程</strong>：滚动 = 「视角在已光栅化的瓦片上平移」，合成线程自己就能算——除非页面里有 <code class="inline">non-passive</code> 的滚动监听器要等主线程（事件篇 passive 优化的根源）；</li>
+<li><strong>transform/opacity 动画不需要主线程</strong>：动画只改图层的变换矩阵/透明度，逐帧重新拼装即可——渲染篇「动画只用 transform」的性能依据；</li>
+<li><strong>改布局/绘制属性必须回主线程</strong>：width/top/color 改动 → 重排/重绘 → 生成新绘制指令 → 重新栅格化——主线程忙，动画就冻。</li>
+</ol>
+<h2 id="二-图层树-谁有资格成为独立图层">二、图层树：谁有资格成为独立图层</h2>
+<p>合成的前提是<strong>分层</strong>。浏览器会自动把某些元素提升为独立合成层：</p>
+<ul>
+<li>有 3D <code class="inline">transform</code> 或 <code class="inline">will-change: transform/opacity</code> 的元素；</li>
+<li><code class="inline">position: fixed</code>、<code class="inline">&lt;video&gt;</code>、<code class="inline">&lt;canvas&gt;</code>、硬件加速的 iframe；</li>
+<li>动画中的 transform/opacity 元素（自动提升）。</li>
+</ul>
+<p><strong>提升不是免费的</strong>：每个图层都要占显存、栅格化都要时间。盲目提升（<code class="inline">translateZ(0)</code> 满天飞）会让瓦片总量暴涨、内存爆掉、合成变慢——性能篇「不要滥用 will-change」的机制解释。</p>
+<h2 id="三-瓦片与-checkerboard-上屏速度的取舍">三、瓦片与 Checkerboard：上屏速度的取舍</h2>
+<p>一个图层可能很大（整页高度几万像素），不可能一次栅格化完。栅格化按<strong>瓦片（tile，通常 256×256 或 512×512）</strong>进行，并按「离视口远近」排优先级——视口内的先画。</p>
+<p><strong>代价是 Checkerboard（棋盘格白屏）</strong>：快速滚动时，视口跑到了还没栅格化的瓦片区域，那一块只能显示空白格子，栅格化跟上后再补画。你快速甩动长页面时偶尔看到的「灰白块闪过」，就是栅格化追不上滚动的瞬间。这也是长列表要虚拟滚动、图片要懒加载的另一个原因：<strong>给栅格化留追赶时间</strong>。</p>
+<h2 id="四-一帧的完整旅程-主线程空闲-vs-忙碌对照">四、一帧的完整旅程（主线程空闲 vs 忙碌对照）</h2>
+<div class="code-block"><pre><code>主线程空闲时：
+  合成线程收到动画的下一帧 → 只更新图层矩阵 → 提交 GPU → 上屏
+  （耗时 &lt;1ms，不碰主线程）
+
+主线程忙碌时：
+  JS 死循环 3 秒 → 主线程无法产出新绘制指令
+  ├─ transform 动画：无所谓，矩阵由合成线程更新 → 依然流畅
+  ├─ left/width 动画：每帧都需要主线程重排重绘 → 完全冻结
+  └─ rAF 回调：排在主线程队列里 → 一帧都进不去</code></pre></div>
+<p>这也解释了一个排查技巧：<strong>性能面板里动画掉帧，先看是「主线程长任务」还是「栅格化/合成饱和」</strong>——前者治长任务（切片），后者治图层滥用（减层、减面积）。</p>
+<h2 id="五-面试高频">五、面试高频</h2>
+<div class="table-wrap"><table><thead><tr><th>题目</th><th>一句话答法</th></tr></thead><tbody><tr><td>为什么 transform 动画不卡主线程</td><td>动画只改图层变换矩阵，由合成线程逐帧拼装提交 GPU，不产生布局/绘制</td></tr><tr><td>合成线程负责什么</td><td>滚动、transform/opacity 动画、图层合成与 GPU 提交；不依赖主线程</td></tr><tr><td>什么元素会被提升为合成层</td><td>3D transform、will-change、fixed、video/canvas、动画中的 transform/opacity</td></tr><tr><td>提升图层的代价</td><td>显存占用与栅格化时间；盲目提升导致瓦片暴涨、合成变慢</td></tr><tr><td>Checkerboard 是什么</td><td>快速滚动超出已光栅化瓦片范围时出现的空白格，等栅格化追上后补画</td></tr><tr><td>rAF 回调在哪个线程执行</td><td>主线程——主线程阻塞时 rAF 一帧都进不去，但 CSS transform 动画照常</td></tr><tr><td>滚动性能差怎么排查</td><td>查 non-passive 监听器（强制回主线程）、大图层重绘、滚动内容栅格化跟不上</td></tr></tbody></table></div>
+<h2 id="小结">小结</h2>
+<ol>
+<li>「动画流畅」不是玄学而是线程分工：合成线程拿现成瓦片做矩阵拼装，完全绕开主线程；</li>
+<li>合成的三大前提：分层（提升）、光栅化（瓦片）、GPU 拼装——每层都有代价，滥用提升适得其反；</li>
+<li>Checkerboard 是「上屏速度换栅格化时间」的取舍结果，虚拟滚动和懒加载都在给它留余地；</li>
+<li>优化掉帧问题的第一问：主线程忙还是合成饱和？答案决定你治长任务还是治图层。</li>
+</ol>
+<p>至此引擎深入系列 5 篇完结。回望三个系列：JS·TS 篇回答「代码如何被执行」，浏览器篇回答「代码如何与浏览器协作」，引擎篇回答「浏览器自己如何被实现」——三层地图合在一起，就是前端的完整底层。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：阻塞主线程，动画照跑</h2><a class="demo-open" href="../demos/25-compositor.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/25-compositor.html" title="交互 Demo：阻塞主线程，动画照跑" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../engine/24-引擎04-从URL到像素.html">← 引擎深入系列 04：从 URL 到像素的完整旅程</a>
+    <a class="next" href="../engine/26-引擎06-浏览器内核版图与兼容性.html">引擎深入系列 06：浏览器内核版图与兼容性 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

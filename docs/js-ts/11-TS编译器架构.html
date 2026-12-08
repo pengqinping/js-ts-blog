@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="tsc 是转译器+检查器双角色：五阶段管线 scanner→parser→binder→checker→emitter、AST 与符号表、esbuild 为何只转译不检查，tsconfig 关键选项的取舍原理。">
+<title>JS·TS 深入系列 11：TS 编译器架构 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 11：TS 编译器架构</div>
+  <div class="article-head">
+    <span class="badge purple">高级</span>
+    <h1>JS·TS 深入系列 11：TS 编译器架构</h1>
+    <p class="digest">tsc 是转译器+检查器双角色：五阶段管线 scanner→parser→binder→checker→emitter、AST 与符号表、esbuild 为何只转译不检查，tsconfig 关键选项的取舍原理。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-一个-tsconfig-里藏着多少取舍">开场：一个 tsconfig 里藏着多少取舍</a><a href="#一-五阶段管线">一、五阶段管线</a><a href="#二-ast-类型信息的载体">二、AST：类型信息的载体</a><a href="#三-checker-类型是怎么-算-出来的">三、checker：类型是怎么「算」出来的</a><a href="#四-为什么-esbuild-babel-只转译-不检查">四、为什么 esbuild/babel 只转译、不检查</a><a href="#五-tsconfig-精要-按意图分组">五、tsconfig 精要：按意图分组</a><a href="#六-面试高频">六、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-一个-tsconfig-里藏着多少取舍">开场：一个 tsconfig 里藏着多少取舍</h2>
+<div class="code-block"><div class="code-lang">json</div><pre><code class="language-json">{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true
+  }
+}</code></pre></div>
+<p>抄一份默认配置人人都会，但「为什么 <code class="inline">skipLibCheck: true</code> 几乎成了标配」「为什么 vite 项目里类型检查还要单独跑」——这些问题的答案在 tsc 的架构里。本篇讲清两件事：<strong>编译器如何工作</strong>、<strong>哪些选项在改变它的行为</strong>。</p>
+<h2 id="一-五阶段管线">一、五阶段管线</h2>
+<p><img src="../assets/images/11-pipeline.png" alt="tsc 五阶段编译管线" loading="lazy"></p>
+<p>tsc 的编译流程是一条清晰的流水线（源码都在 TypeScript 仓库的 <code class="inline">src/</code> 下）：</p>
+<div class="code-block"><pre><code>源码 .ts
+ → scanner.ts      逐字符扫描，产出 token 流（词法分析）
+ → parser.ts       token 组装成 AST（语法分析）
+ → binder.ts       建立 Symbol 表：每个声明一个符号，绑定作用域
+ → checker.ts      类型推断与检查（全流程的重头）
+ → emitter.ts      产出 .js / .d.ts / sourcemap</code></pre></div>
+<p>理解每一步「丢掉什么、留下什么」，就能推演大量工程现象。</p>
+<h2 id="二-ast-类型信息的载体">二、AST：类型信息的载体</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const x: number = 1</code></pre></div>
+<p>在 AST 里长这样（简化示意，可用 <code class="inline">ts.createSourceFile</code> 在 Node 里打印验证）：</p>
+<div class="code-block"><pre><code>SourceFile
+  └ VariableStatement
+      └ VariableDeclarationList
+          └ VariableDeclaration
+              ├ Identifier      → 绑定 Symbol{x}   ← binder 阶段挂上
+              ├ Keyword "number"（类型标注节点）
+              └ NumericLiteral  1</code></pre></div>
+<p>三个关键认知：</p>
+<ol>
+<li><strong>类型标注只是 AST 上的普通节点</strong>，emitter 输出时直接丢弃——这就是「类型擦除」的字面含义；</li>
+<li><strong>checker 的输入是「AST + Symbol 表」</strong>：符号表把名字（<code class="inline">Identifier</code>）连到声明（<code class="inline">VariableDeclaration</code>），跨文件的类型解析就是符号查找；</li>
+<li><strong>编辑器的智能提示与 tsc 检查是同一套代码</strong>——VS Code 的 TS 语言服务跑的就是这棵 AST 与 checker，这就是「编辑器飘红」与「构建报错」一致性的来源。</li>
+</ol>
+<h2 id="三-checker-类型是怎么-算-出来的">三、checker：类型是怎么「算」出来的</h2>
+<p><code class="inline">checker.ts</code> 是 tsc 仓库里最庞大的模块（万行级单文件），它的工作分三类：</p>
+<p><strong>1. 推断（inference）</strong>：没有标注时从赋值/返回值反推类型；</p>
+<p><strong>2. 收窄（narrowing）</strong>：上一篇讲的流分析，在 checker 里是一张「控制流图」上做类型变换；</p>
+<p><strong>3. 兼容检查（assignability）</strong>：问「类型 A 能否赋值给 B」——结构化判定就在这一步：</p>
+<div class="code-block"><pre><code>S 可赋值给 T 当且仅当：
+  对 T 的每个属性 p，S 上都存在同名属性，
+  且 S.p 可赋值给 T.p（递归判定）；
+  函数还要求参数逆变、返回值协变（strictFunctionTypes 开启时）</code></pre></div>
+<p>最后一句值得记住：<strong>函数参数是逆变检查</strong>（<code class="inline">strictFunctionTypes</code> 才严格；历史上 TS 对方法参数是「双向协变」宽松处理，这是类型体操篇 <code class="inline">UnionToIntersection</code> 诡异性与大量参数兼容问题的根源）。</p>
+<h2 id="四-为什么-esbuild-babel-只转译-不检查">四、为什么 esbuild/babel 只转译、不检查</h2>
+<p>Vite、swc、babel 走的是<strong>单文件转译</strong>：为了速度，每个文件独立处理，不读别的文件。而类型检查天然需要<strong>全程序视图</strong>（一个 <code class="inline">interface</code> 变化影响所有引用文件）。</p>
+<p>于是现代构建的现实分工是：</p>
+<div class="code-block"><pre><code>dev/构建：esbuild / swc / babel —— 只做「剥类型」，毫秒级
+CI/编辑器：tsc --noEmit —— 全程序类型检查，慢但完整</code></pre></div>
+<p>两个配套选项因此而生：</p>
+<ul>
+<li><strong><code class="inline">isolatedModules: true</code></strong>：强制你的代码「每个文件都能独立转译」，提前暴露跨文件类型操作（如 <code class="inline">const enum</code> 导出、re-export 类型）在转译器下的坑；</li>
+<li><strong><code class="inline">import type</code> / <code class="inline">import()</code> 类型语法</strong>：显式告诉转译器「这个导入只是类型，编译期删除」——不写的话，值导入可能被 esbuild 保留成真实的运行时 import，产物里多出幽灵依赖。</li>
+</ul>
+<p><strong>结论：现代工程里「转译」与「检查」是两条流水线，tsc 的检查职责通常以 <code class="inline">tsc --noEmit</code> 形式挂在 CI 上。</strong></p>
+<h2 id="五-tsconfig-精要-按意图分组">五、tsconfig 精要：按意图分组</h2>
+<div class="table-wrap"><table><thead><tr><th>选项</th><th>控制什么</th><th>常见取舍</th></tr></thead><tbody><tr><td><code class="inline">target</code></td><td>产物 JS 语法级别</td><td>库项目调高，让下游决定降级</td></tr><tr><td><code class="inline">module</code> / <code class="inline">moduleResolution</code></td><td>产物模块格式 / 导入解析规则</td><td>TS 5 的 <code class="inline">bundler</code> 策略专配 vite/webpack 项目（支持无后缀、exports 字段）</td></tr><tr><td><code class="inline">strict</code> 全家桶</td><td>检查强度</td><td><code class="inline">noImplicitAny</code>（隐式 any 报错）、<code class="inline">strictNullChecks</code>（null 归入类型流）是收益最大的两项</td></tr><tr><td><code class="inline">paths</code></td><td>模块路径别名</td><td>只影响类型解析，运行时映射要靠 bundler 配置，两边必须同步</td></tr><tr><td><code class="inline">types</code> / <code class="inline">typeRoots</code></td><td>全局 @types 装载范围</td><td>只写用到的包，避免全局声明污染</td></tr><tr><td><code class="inline">skipLibCheck</code></td><td>跳过所有 .d.ts 内部检查</td><td>性能标配；代价是失去对依赖声明文件错误的感知</td></tr><tr><td><code class="inline">declaration</code></td><td>产出 .d.ts</td><td>发布 npm 库必开；配合 <code class="inline">declarationMap</code> 支持跳转进源码</td></tr><tr><td><code class="inline">incremental</code> / <code class="inline">composite</code></td><td>增量缓存</td><td>大仓库多包构建（project references）的基础</td></tr></tbody></table></div>
+<p><strong>声明文件一句话体系</strong>：<code class="inline">declare</code> 声明「这个标识符在运行时存在」（环境声明）；<code class="inline">.d.ts</code> 是只含声明、无实现的文件；<code class="inline">@types/xxx</code> 是社区的集中声明仓库；<code class="inline">/// &lt;reference types="..." /&gt;</code> 三斜线指令在模块系统时代已少用，改用 <code class="inline">types</code> 字段。</p>
+<h2 id="六-面试高频">六、面试高频</h2>
+<p><strong>Q1：tsc 编译分哪几步？哪一步最重？</strong> scanner → parser → binder → checker → emitter；checker 最重（全程序类型推断与兼容检查）。</p>
+<p><strong>Q2：为什么 vite 启动不报类型错误？</strong> esbuild 单文件转译只剥类型不检查；类型检查需要全程序视图，由编辑器/CI 的 <code class="inline">tsc --noEmit</code> 承担。配套 <code class="inline">isolatedModules</code> 保证单文件可转译。</p>
+<p><strong>Q3：skipLibCheck: true 会带来什么风险？</strong> 跳过依赖 .d.ts 的内部错误检查，换取编译速度；自己代码的类型安全不受影响，但可能漏掉声明文件本身的问题。</p>
+<p><strong>Q4：import type 有什么用？</strong> 显式标记纯类型导入，转译器可直接删除，避免产物中残留无效 import；这也是 <code class="inline">verbatimModuleSyntax</code>（TS 5 强化的转译忠实性选项）推荐搭配的写法。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>tsc = 转译器（快速、单文件）+ 检查器（完整、全程序），两者在现代工具链中已分工；</li>
+<li>类型擦除发生在 emitter，符号表是 checker 的检索结构；</li>
+<li>结构兼容 + 参数逆变是 assignability 的全部核心；</li>
+<li>tsconfig 每一项都在改变上述某一步的行为，按意图分组记忆。</li>
+</ul>
+<p>下一篇是系列收官：<strong>面试题精编与知识地图收束</strong>——把前十一篇的全部要点浓缩成一份可反复刷的高频题清单。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：迷你编译器（分词 + AST）</h2><a class="demo-open" href="../demos/11-compiler.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/11-compiler.html" title="交互 Demo：迷你编译器（分词 + AST）" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../js-ts/10-类型体操方法论.html">← JS·TS 深入系列 10：类型体操方法论</a>
+    <a class="next" href="../js-ts/12-面试题精编与知识收束.html">JS·TS 深入系列 12：面试题精编与知识收束 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 07：async/await 输出题</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 07</span>
+    <h1>async/await 输出题</h1>
+    <p class="demo-desc">async 函数里 await 之后的代码，本质是 then 的回调（微任务）。先猜顺序，再真实运行——注意同步部分、await 后续、setTimeout 的三段交错。</p>
+  </div>
+
+  <div class="panel">
+    <div class="value-box">console.log('A: 同步开始')<br>async function demo() {<br>&nbsp;&nbsp;console.log('B: async 函数体，await 之前')<br>&nbsp;&nbsp;await Promise.resolve()&nbsp;&nbsp;// 这一行之后全是微任务<br>&nbsp;&nbsp;console.log('C: await 之后的代码')<br>}<br>demo()<br>setTimeout(() =&gt; console.log('D: 宏任务'), 0)<br>Promise.resolve().then(() =&gt; console.log('E: then 微任务'))<br>console.log('F: 同步结束')</div>
+    <div class="row" style="margin-top:12px">
+      <span class="label">你的猜测：</span>
+      <button class="ghost guess" data-g="A B F C E D">A B F C E D</button>
+      <button class="ghost guess" data-g="A B F E C D">A B F E C D</button>
+      <button class="ghost guess" data-g="A B C F E D">A B C F E D</button>
+    </div>
+    <div class="value-box" id="guess-result" style="margin-top:10px">先点一个选项</div>
+    <div class="row" style="margin-top:10px">
+      <button id="btn-run">▶ 真实运行</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">真实输出（微任务入队顺序用时间戳标注）</div>
+    <div class="log" id="run-log" style="margin-top:8px"><span class="dim">--</span></div>
+    <div class="tip" style="margin-top:10px">答案是 <b>A B F C E D</b>：执行到 await 那一行时，恢复回调（输出 C）就作为微任务入队了；E 的 then 在 demo() 返回后才注册，排在 C 后面。微任务按入队顺序执行，最后才轮到宏任务 D。口诀：await 后面的代码 = then 回调，入队时机是「执行到 await 那一行」。</div>
+  </div>
+</div>
+
+<script>
+let guessed = null
+document.querySelectorAll('.guess').forEach((b) => {
+  b.onclick = () => {
+    guessed = b.dataset.g
+    document.getElementById('guess-result').textContent = `已选：${guessed} —— 点「真实运行」验证`
+  }
+})
+
+document.getElementById('btn-run').onclick = () => {
+  const log = document.getElementById('run-log')
+  log.innerHTML = ''
+  const out = []
+  const push = (t) => {
+    out.push(t)
+    log.innerHTML = out.map((v) => `<div>输出：${v}</div>`).join('')
+  }
+
+  // 与题目逐字一致
+  push('A: 同步开始')
+  async function demo() {
+    push('B: async 函数体，await 之前')
+    await Promise.resolve()
+    push('C: await 之后的代码')
+  }
+  demo()
+  setTimeout(() => push('D: 宏任务'), 0)
+  Promise.resolve().then(() => push('E: then 微任务'))
+  push('F: 同步结束')
+
+  setTimeout(() => {
+    const actual = out.map((s) => s[0]).join(' ')
+    log.insertAdjacentHTML('beforeend', guessed
+      ? (guessed === actual
+        ? `<div><span class="hot">🎉 猜对了！关键在 C 与 E 的顺序：await 的恢复回调先入队。</span></div>`
+        : `<div><span class="hot">猜错了。</span>真实：${actual}。C 是 await 的恢复回调（执行到 await 那行就入队），E 是之后才注册的 then——微任务按入队顺序执行。</div>`)
+      : '')
+  }, 100)
+}
+</script>
+</body>
+</html>

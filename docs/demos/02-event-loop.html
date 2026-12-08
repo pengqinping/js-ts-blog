@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 02：事件循环输出题（先猜再跑）</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 02</span>
+    <h1>事件循环输出题：先猜，再跑</h1>
+    <p class="demo-desc">下面这段代码在浏览器里的真实输出顺序是什么？先选一个答案，再点「真实运行」——代码是真的在当前页面里执行的，不是预设文案。</p>
+  </div>
+
+  <div class="panel">
+    <div class="value-box">// 同步：1、4 ｜ setTimeout：2 ｜ Promise.then：3 ｜ queueMicrotask：5<br>console.log(1);<br>setTimeout(() =&gt; console.log(2), 0);<br>Promise.resolve().then(() =&gt; console.log(3));<br>console.log(4);<br>queueMicrotask(() =&gt; console.log(5));</div>
+    <div class="row" style="margin-top:12px">
+      <span class="label">你的猜测：</span>
+      <button class="ghost guess" data-g="1 4 3 2 5">1 4 3 2 5</button>
+      <button class="ghost guess" data-g="1 4 2 3 5">1 4 2 3 5</button>
+      <button class="ghost guess" data-g="1 4 3 5 2">1 4 3 5 2</button>
+      <button class="ghost guess" data-g="1 4 5 3 2">1 4 5 3 2</button>
+    </div>
+    <div class="value-box" id="guess-result" style="margin-top:10px">先点一个选项</div>
+    <div class="row" style="margin-top:10px">
+      <button id="btn-run">▶ 真实运行</button>
+      <button class="ghost" id="btn-clear">清空 log</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">真实输出 log（按实际执行顺序打印）</div>
+    <div class="log" id="run-log" style="margin-top:8px"><span class="dim">--</span></div>
+    <div class="tip" style="margin-top:10px">正确答案是 <b>1 4 3 5 2</b>：同步代码跑完 → 清空整个微任务队列（then 3 和 microtask 5 按入队顺序）→ 才取一个宏任务（setTimeout 2）。微任务之间按入队顺序，不分 then 和 queueMicrotask 的"种类"。</div>
+  </div>
+</div>
+
+<script>
+let guessed = null
+document.querySelectorAll('.guess').forEach((b) => {
+  b.onclick = () => {
+    guessed = b.dataset.g
+    document.getElementById('guess-result').textContent = `已选：${guessed} —— 点「真实运行」验证`
+  }
+})
+
+document.getElementById('btn-run').onclick = () => {
+  const log = document.getElementById('run-log')
+  log.innerHTML = ''
+  const out = []
+  const push = (n) => {
+    out.push(n)
+    log.innerHTML = out.map((v) => `<div>输出：${v}</div>`).join('')
+  }
+  // 与题目逐字一致的真实代码
+  push(1)
+  setTimeout(() => push(2), 0)
+  Promise.resolve().then(() => push(3))
+  push(4)
+  queueMicrotask(() => push(5))
+  setTimeout(() => {
+    const actual = out.join(' ')
+    const verdict = guessed
+      ? (guessed === actual ? `<div><span class="hot">🎉 猜对了！</span>（同步 → 清空微任务 → 一个宏任务）</div>`
+        : `<div><span class="hot">猜错了。</span>真实顺序是 ${actual}。注意：微任务队列会「整体清空」，3 和 5 都在 2 之前。</div>`)
+      : ''
+    if (verdict) log.insertAdjacentHTML('beforeend', verdict)
+  }, 100)
+}
+
+document.getElementById('btn-clear').onclick = () => {
+  document.getElementById('run-log').innerHTML = '<span class="dim">--</span>'
+}
+</script>
+</body>
+</html>

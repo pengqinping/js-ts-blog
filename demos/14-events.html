@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 14：事件流可视化与事件委托</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .stage { display: flex; gap: 16px; flex-wrap: wrap; }
+  .evt-outer { border: 2px solid #4a90ff; border-radius: 10px; padding: 14px; background: #eef4ff; }
+  .evt-inner { border: 2px solid #42b883; border-radius: 10px; padding: 14px; background: #e3f7ed; margin-top: 8px; }
+  .evt-btn { background: #fff; color: #1f2329; border: 2px solid #f5a623; border-radius: 8px; padding: 10px 18px; font-weight: 700; }
+  .evt-btn:hover { background: #fff8e0; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">浏览器系列 · Demo 14</span>
+    <h1>事件流可视化与事件委托</h1>
+    <p class="demo-desc">点击中间的按钮，右侧 log 按「捕获 → 目标 → 冒泡」的顺序打印每个监听器；勾选框可以随时增删捕获监听，看看顺序怎么变。</p>
+  </div>
+
+  <div class="panel">
+    <div class="stage">
+      <div style="flex:1;min-width:220px">
+        <div class="evt-outer" id="evt-outer">
+          <div class="label">outer（冒泡监听 + 可选捕获监听）</div>
+          <div class="evt-inner" id="evt-inner">
+            <div class="label" style="margin-bottom:6px">inner（只有冒泡监听）</div>
+            <button class="evt-btn" id="evt-btn">点我（目标）</button>
+          </div>
+        </div>
+      </div>
+      <div style="flex:1;min-width:220px">
+        <div class="label">事件流 log（自上而下执行）</div>
+        <div class="log" id="flow-log" style="margin-top:8px"><span class="dim">点击按钮查看顺序…</span></div>
+        <div class="row" style="margin-top:10px">
+          <button class="ghost" id="btn-clear-log">清空 log</button>
+        </div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label><input type="checkbox" id="chk-outer-cap"> outer 开启捕获监听</label>
+      <label><input type="checkbox" id="chk-btn-cap"> 目标按钮加第二个监听（冒泡）</label>
+    </div>
+    <div class="tip" style="margin-top:10px">文章开场题的结论：目标阶段的监听器按「注册顺序」执行，捕获标记在目标阶段无效——勾上第二个按钮监听再点一次就能验证。</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">事件委托：监听器只挂在容器上，子项随便增删</div>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-add-li">+ 添加一项</button>
+      <button class="danger" id="btn-del-li">- 删除最后一项</button>
+      <span class="badge green">容器监听器数量：1（固定）</span>
+    </div>
+    <ul class="list" id="del-list" style="margin-top:10px"></ul>
+    <div class="hint" style="margin-top:10px">点击任意一项，点击事件冒泡到容器，由唯一的容器监听器通过 closest() 找到命中的 li。</div>
+  </div>
+</div>
+
+<script>
+// ---------- 第一部分：事件流顺序 ----------
+const outer = document.getElementById('evt-outer')
+const inner = document.getElementById('evt-inner')
+const btn = document.getElementById('evt-btn')
+const flowLog = document.getElementById('flow-log')
+
+function flowLine(text, cls) {
+  if (flowLog.firstElementChild && flowLog.firstElementChild.classList.contains('dim')) flowLog.innerHTML = ''
+  const line = document.createElement('div')
+  if (cls) line.className = cls
+  line.textContent = text
+  flowLog.appendChild(line)
+  flowLog.scrollTop = flowLog.scrollHeight
+}
+
+function mark(name, phase) {
+  return () => flowLine(`${phase}｜${name}`)
+}
+
+// outer / inner 的冒泡监听常驻
+outer.addEventListener('click', mark('outer 冒泡监听', '冒泡'))
+inner.addEventListener('click', mark('inner 冒泡监听', '冒泡'))
+
+// 可选：outer 捕获监听
+let outerCapFn = null
+document.getElementById('chk-outer-cap').onchange = (e) => {
+  if (e.target.checked) {
+    outerCapFn = mark('outer 捕获监听', '捕获')
+    outer.addEventListener('click', outerCapFn, true)
+    flowLine('<span class="dim">已添加 outer 捕获监听</span>')
+  } else if (outerCapFn) {
+    outer.removeEventListener('click', outerCapFn, true)
+    outerCapFn = null
+    flowLine('<span class="dim">已移除 outer 捕获监听</span>')
+  }
+}
+
+// 目标按钮：第一个监听常驻（注册顺序 1），可选第二个（注册顺序 2）
+btn.addEventListener('click', mark('按钮第 1 个监听（目标阶段）', '目标'))
+let btnCapFn = null
+document.getElementById('chk-btn-cap').onchange = (e) => {
+  if (e.target.checked) {
+    btnCapFn = mark('按钮第 2 个监听（目标阶段）', '目标')
+    btn.addEventListener('click', btnCapFn)
+  } else if (btnCapFn) {
+    btn.removeEventListener('click', btnCapFn)
+    btnCapFn = null
+  }
+}
+
+document.getElementById('btn-clear-log').onclick = () => {
+  flowLog.innerHTML = '<span class="dim">点击按钮查看顺序…</span>'
+}
+
+// ---------- 第二部分：事件委托 ----------
+const delList = document.getElementById('del-list')
+let seq = 0
+function addLi() {
+  const li = document.createElement('li')
+  li.innerHTML = `<span class="badge">任务 ${++seq}</span><span>由容器监听器统一处理</span>`
+  delList.appendChild(li)
+}
+addLi(); addLi(); addLi()
+document.getElementById('btn-add-li').onclick = addLi
+document.getElementById('btn-del-li').onclick = () => {
+  delList.lastElementChild && delList.lastElementChild.remove()
+}
+
+// 委托实现：与文章第四节手写代码一致（简化版）
+delList.addEventListener('click', (event) => {
+  const li = event.target.closest('li')
+  if (!li) return
+  const badge = li.querySelector('.badge')
+  flowLine(`委托命中：${badge ? badge.textContent : li.textContent}（target=${event.target.tagName}，currentTarget=UL）`)
+})
+</script>
+</body>
+</html>

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="覆盖 JS 与 TS 全部核心知识点的系列专栏：从执行上下文、事件循环、闭包、原型链，到手写 Promise、async/await，再到类型系统与编译器源码，每篇配图解与面试题。">
+<title>JS·TS 深入系列 00：导读与知识地图 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 00：导读与知识地图</div>
+  <div class="article-head">
+    
+    <h1>JS·TS 深入系列 00：导读与知识地图</h1>
+    <p class="digest">覆盖 JS 与 TS 全部核心知识点的系列专栏：从执行上下文、事件循环、闭包、原型链，到手写 Promise、async/await，再到类型系统与编译器源码，每篇配图解与面试题。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-为什么要下功夫学-底层">一、为什么要下功夫学「底层」？</a><a href="#二-系列目录-持续更新">二、系列目录（持续更新）</a><a href="#三-知识地图-js-ts-的四层结构">三、知识地图：JS/TS 的四层结构</a><a href="#四-学习方法-源码三遍法">四、学习方法：源码三遍法</a><a href="#五-版本与环境基线">五、版本与环境基线</a><a href="#六-下一篇预告">六、下一篇预告</a></aside>
+    <article class="markdown"><blockquote>这个系列写给已经「会用」JavaScript / TypeScript，但想搞懂「为什么」的同学。每篇文章的配方是固定的：<strong>原理 → 源码 → 手写 → 面试</strong>。欢迎收藏追更。</blockquote>
+<h2 id="一-为什么要下功夫学-底层">一、为什么要下功夫学「底层」？</h2>
+<p>同样是写了三年前端，差异往往出现在这些时刻：</p>
+<ul>
+<li>一段 10 行的异步代码输出顺序不对，你只能靠加日志猜，而有人能一眼看出微任务、宏任务的交错点；</li>
+<li>一个 <code class="inline">WeakMap</code> 导致的内存泄漏，有人能从 GC 与闭包的引用关系直接定位根因；</li>
+<li>面试官问「手写一个 <code class="inline">Promise</code>」「<code class="inline">async/await</code> 编译后长什么样」，有人能把规范、状态机、微任务调度一条线讲完。</li>
+</ul>
+<p><strong>「会用」靠 API，「懂」靠模型。</strong> 这个系列的目标，就是帮你把 JS/TS 的每一块核心知识，装进一个可以推演的 mental model（心智模型）里，而不是一堆背不下来的结论。</p>
+<h2 id="二-系列目录-持续更新">二、系列目录（持续更新）</h2>
+<div class="table-wrap"><table><thead><tr><th>篇</th><th>主题</th><th>你将搞懂的问题</th></tr></thead><tbody><tr><td>00</td><td>导读与知识地图</td><td>系列全貌、学习方法</td></tr><tr><td>01</td><td>执行上下文与调用栈</td><td>变量提升、TDZ 到底发生在哪一步</td></tr><tr><td>02</td><td>事件循环与宏微任务</td><td>输出顺序题为什么永远难不倒你</td></tr><tr><td>03</td><td>闭包的底层实现与内存</td><td>闭包在 V8 里是什么，为什么闭包不「泄漏」</td></tr><tr><td>04</td><td>原型链与继承</td><td><code class="inline">new</code>、<code class="inline">instanceof</code>、class 编译产物</td></tr><tr><td>05</td><td>this 绑定与 call/apply/bind</td><td>四大绑定规则、三件套手写</td></tr><tr><td>06</td><td>手写 Promise 源码</td><td>Promises/A+ 规范、then 链、微任务调度</td></tr><tr><td>07</td><td>async/await 与生成器</td><td>协程、Babel 编译产物、co 库源码</td></tr><tr><td>08</td><td>手写高频工具函数</td><td>防抖节流、深拷贝、柯里化、EventEmitter</td></tr><tr><td>09</td><td>TS 类型系统与工具类型源码</td><td>收窄、泛型、条件类型、内置工具类型</td></tr><tr><td>10</td><td>类型体操方法论</td><td>递归类型、infer 技巧、体操实战</td></tr><tr><td>11</td><td>TS 编译器架构</td><td>tsc 五阶段管线、AST、tsconfig 精要</td></tr><tr><td>12</td><td>面试题精编与收束</td><td>30+ 高频题、复习路线</td></tr></tbody></table></div>
+<p>每篇都是独立可读的，但按顺序读体验最好——后面的主题会反复引用前面建立的模型。</p>
+<h2 id="三-知识地图-js-ts-的四层结构">三、知识地图：JS/TS 的四层结构</h2>
+<p>先给全系列一张总图。这张图把零散的知识点组织成四层，建议保存下来，学完一篇勾掉一块。</p>
+<p><img src="../assets/images/00-map.png" alt="JS·TS 知识地图" loading="lazy"></p>
+<p>四层从下往上：</p>
+<ol>
+<li><strong>语言引擎层</strong>：代码如何被解析、执行。执行上下文、调用栈、作用域、GC 都在这一层，它是其他一切的「物理基础」。</li>
+<li><strong>运行时机制层</strong>：单线程如何做到「并发」。事件循环、宏微任务、Promise、async/await，本质都在回答一个问题——<strong>任务排队策略</strong>。</li>
+<li><strong>对象模型层</strong>：JS 只有对象没有类的真相。原型链、this、继承、class 语法糖，都绕不开 <code class="inline">[[Prototype]]</code>。</li>
+<li><strong>类型系统层</strong>：TypeScript 在运行之前运行。类型收窄、泛型、条件类型、编译器管线，本质是「给 JS 加一套编译期可推演的逻辑系统」。</li>
+</ol>
+<h2 id="四-学习方法-源码三遍法">四、学习方法：源码三遍法</h2>
+<p>每一篇我都会按这个顺序推进，你也可以用它自学任何源码：</p>
+<p><strong>第一遍：用法与现象。</strong> 先用 20 行以内的例子，把「现象」固化下来。例如事件循环篇的开头，是一段输出顺序会让人翻车的代码。</p>
+<p><strong>第二遍：规范与模型。</strong> 找到这个现象的「裁判文件」——要么是 ECMAScript 规范，要么是 V8/libuv/TypeScript 的源码。这一遍要回答「为什么」，并且把源码简化成 30 行以内可以画出来的模型。</p>
+<p><strong>第三遍：手写与迁移。</strong> 自己手写一个最小实现（手写 <code class="inline">Promise</code>、手写 <code class="inline">debounce</code>、手写 <code class="inline">Partial</code>），写不出来就回去重看第二遍。<strong>手写不出来 = 没有真懂</strong>，这不是羞辱，是最诚实的检验标准。</p>
+<h2 id="五-版本与环境基线">五、版本与环境基线</h2>
+<p>为了内容可复现，系列统一使用以下基线（概念性的引擎源码会标注「简化示意」）：</p>
+<ul>
+<li><strong>JavaScript 语法</strong>：ECMAScript 2023 为准，标注 2024+ 的新特性；</li>
+<li><strong>Node.js</strong>：20 LTS（V8 引擎 + libuv 事件循环）；</li>
+<li><strong>TypeScript</strong>：5.x（内置工具类型定义在 <code class="inline">lib.es5.d.ts</code>，编译器源码位于 <code class="inline">src/</code> 目录）；</li>
+<li><strong>面试题</strong>：全部来自高频真题，按主题分组给出「一句话要点 + 详细展开」。</li>
+</ul>
+<h2 id="六-下一篇预告">六、下一篇预告</h2>
+<p>下一篇《执行上下文与调用栈》，我们从这段代码开始：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">console.log(a)
+var a = 1
+function a() {}
+console.log(a)</code></pre></div>
+<p>为什么两行 <code class="inline">console.log</code> 之间，<code class="inline">a</code> 的类型会从函数变成数字？答案藏在「执行上下文的创建阶段」。我们下篇见。</p><div class="article-nav">
+    <span></span>
+    <a class="next" href="../js-ts/01-执行上下文与调用栈.html">JS·TS 深入系列 01：执行上下文与调用栈 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

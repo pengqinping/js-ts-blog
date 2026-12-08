@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 08：防抖 vs 节流 playground</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 08</span>
+    <h1>防抖 vs 节流 playground</h1>
+    <p class="demo-desc">在输入框里连续快速打字（模拟搜索联想的 input 事件）：第一行是原始事件触发次数，第二行是 500ms 防抖后的请求数，第三行是 500ms 节流后的请求数。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">搜索框（随便连续输入，比如快速打一串字符）</div>
+    <input id="in-search" placeholder="连续快速输入试试…" style="width:100%;margin-top:8px">
+    <div class="row" style="margin-top:12px">
+      <button class="ghost" id="btn-reset">重置计数</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <div><div class="label">原始 input 事件</div><div class="big-num" id="n-raw" style="color:#646a73">0</div></div>
+      <div><div class="label">防抖 500ms（停止输入才发）</div><div class="big-num" id="n-debounce">0</div></div>
+      <div><div class="label">节流 500ms（最多每 500ms 发一次）</div><div class="big-num" id="n-throttle" style="color:#4a90ff">0</div></div>
+    </div>
+    <div class="log" id="fire-log" style="margin-top:12px"><span class="dim">触发记录会显示在这里…</span></div>
+    <div class="tip" style="margin-top:10px">文章第八节的实现要点：防抖 = 每次触发都重置定时器（只认最后一次）；节流 = 触发时若距上次执行不足间隔直接丢弃（认第一次）。</div>
+  </div>
+</div>
+
+<script>
+// 文章第八节的手写实现
+function debounce(fn, delay) {
+  let timer = null
+  return function (...args) {
+    clearTimeout(timer)
+    timer = setTimeout(() => fn.apply(this, args), delay)
+  }
+}
+function throttle(fn, interval) {
+  let last = 0
+  return function (...args) {
+    const now = Date.now()
+    if (now - last >= interval) {
+      last = now
+      fn.apply(this, args)
+    }
+  }
+}
+
+const inSearch = document.getElementById('in-search')
+const nRaw = document.getElementById('n-raw')
+const nDeb = document.getElementById('n-debounce')
+const nThr = document.getElementById('n-throttle')
+const fireLog = document.getElementById('fire-log')
+let rawCount = 0
+
+function logLine(text) {
+  if (fireLog.firstElementChild && fireLog.firstElementChild.classList.contains('dim')) fireLog.innerHTML = ''
+  const d = document.createElement('div')
+  d.textContent = text
+  fireLog.appendChild(d)
+  fireLog.scrollTop = fireLog.scrollHeight
+  while (fireLog.children.length > 40) fireLog.firstElementChild.remove()
+}
+
+const onRaw = () => {
+  rawCount++
+  nRaw.textContent = rawCount
+  logLine(`input 事件 #${rawCount}（原始）`)
+}
+const debouncedSearch = debounce((v) => {
+  nDeb.textContent = Number(nDeb.textContent) + 1
+  logLine(`→ 防抖请求发出：query="${v || '(空)'}"`)
+}, 500)
+const throttledSearch = throttle((v) => {
+  nThr.textContent = Number(nThr.textContent) + 1
+  logLine(`→ 节流请求发出：query="${v || '(空)'}"`)
+}, 500)
+
+inSearch.addEventListener('input', (e) => {
+  onRaw()
+  debouncedSearch(e.target.value)
+  throttledSearch(e.target.value)
+})
+
+document.getElementById('btn-reset').onclick = () => {
+  rawCount = 0
+  nRaw.textContent = nDeb.textContent = nThr.textContent = 0
+  inSearch.value = ''
+  fireLog.innerHTML = '<span class="dim">触发记录会显示在这里…</span>'
+}
+</script>
+</body>
+</html>

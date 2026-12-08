@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 09：工具类型的运行时等价</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 09</span>
+    <h1>工具类型的运行时等价</h1>
+    <p class="demo-desc">TS 的 Pick / Omit / Partial 只活在编译期——运行时要真正"变形"对象，得靠手写等价实现。点按钮看看每个工具类型对应的运行时版本长什么样、结果对不对。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">源对象与类型定义</div>
+    <div class="value-box" style="margin-top:8px">type User = { id: number; name: string; age: number; email: string }<br>const user = { id: 1, name: 'qc', age: 18, email: 'qc@example.com' }</div>
+    <div class="row" style="margin-top:12px">
+      <button data-t="Pick">Pick&lt;User, 'name' | 'email'&gt;</button>
+      <button data-t="Omit">Omit&lt;User, 'age'&gt;</button>
+      <button data-t="Partial">Partial&lt;User&gt; 合并默认值</button>
+      <button data-t="Readonly">Readonly 运行时只读</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <div style="flex:1">
+        <div class="label">运行时等价实现</div>
+        <div class="value-box" id="impl" style="min-height:60px">点上面的按钮</div>
+      </div>
+      <div style="flex:1">
+        <div class="label">运行结果</div>
+        <div class="value-box" id="result" style="min-height:60px;white-space:pre-wrap">--</div>
+      </div>
+    </div>
+    <div class="log" id="ro-log" style="margin-top:10px; display:none"></div>
+    <div class="tip" style="margin-top:10px">结论：类型在编译后全部消失，运行时起作用的只有这些手写等价逻辑——类型系统是「编译期可推演的逻辑系统」，运行时该做的防御一样都不能少。</div>
+  </div>
+</div>
+
+<script>
+const user = { id: 1, name: 'qc', age: 18, email: 'qc@example.com' }
+const implEl = document.getElementById('impl')
+const resultEl = document.getElementById('result')
+const roLog = document.getElementById('ro-log')
+
+const RUNS = {
+  Pick() {
+    implEl.textContent = `function myPick(obj, keys) {\n  const res = {}\n  for (const k of keys) if (k in obj) res[k] = obj[k]\n  return res\n}`
+    resultEl.textContent = JSON.stringify(myPick(user, ['name', 'email']))
+  },
+  Omit() {
+    implEl.textContent = `function myOmit(obj, keys) {\n  const res = { ...obj }\n  for (const k of keys) delete res[k]\n  return res\n}`
+    resultEl.textContent = JSON.stringify(myOmit(user, ['age']))
+  },
+  Partial() {
+    implEl.textContent = `function myMerge(obj, patch) {\n  // Partial 只保证"每个键可有可无"\n  // 运行时的意义就是：与默认值合并，缺的用默认补上\n  return { ...defaults, ...patch }\n}`
+    resultEl.textContent = JSON.stringify({ ...defaults, ...myPick(user, ['name']) })
+  },
+  Readonly() {
+    const frozen = Object.freeze({ ...user })
+    implEl.textContent = `// Readonly<T> 在编译期拦住赋值\n// 运行时真正的"只读"只能靠 Object.freeze\nconst frozen = Object.freeze({ ...user })\nfrozen.name = 'hack'`
+    roLog.style.display = 'block'
+    roLog.innerHTML = ''
+    'use strict'
+    try {
+      frozen.name = 'hack' // 冻结对象上赋值：非严格模式静默失败，严格模式抛错
+      roLog.insertAdjacentHTML('beforeend', `<div><span class="hot">赋值被静默忽略了</span>（当前上下文非严格模式），frozen.name 仍是 ${frozen.name}</div>`)
+    } catch (e) {
+      roLog.insertAdjacentHTML('beforeend', `<div><span class="hot">TypeError: ${e.message}</span></div>`)
+    }
+    resultEl.textContent = JSON.stringify(frozen)
+  },
+}
+
+function myPick(obj, keys) {
+  const res = {}
+  for (const k of keys) if (k in obj) res[k] = obj[k]
+  return res
+}
+function myOmit(obj, keys) {
+  const res = { ...obj }
+  for (const k of keys) delete res[k]
+  return res
+}
+const defaults = { id: 0, name: '未命名', age: 0, email: '-' }
+
+document.querySelectorAll('button[data-t]').forEach((b) => {
+  b.onclick = () => {
+    roLog.style.display = 'none'
+    RUNS[b.dataset.t]()
+  }
+})
+</script>
+</body>
+</html>

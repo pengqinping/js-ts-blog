@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 18：IntersectionObserver 懒加载与 CLS 布局偏移</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .viewport {
+    height: 260px; overflow-y: auto; border: 1px solid #e5e6eb; border-radius: 8px;
+    background: #fafafa; padding: 12px;
+  }
+  .img-ph {
+    width: 100%; height: 130px; border-radius: 8px; margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: center;
+    color: #8a9199; font-size: 13px; transition: background .4s, color .4s;
+  }
+  .img-ph.loaded { color: #fff; font-weight: 700; }
+  .inject-img { background: #c3cdd9; border-radius: 8px; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">浏览器系列 · Demo 18</span>
+    <h1>IntersectionObserver 懒加载与 CLS 布局偏移</h1>
+    <p class="demo-desc">左边滚动列表里的「图片」进入视口前 200px 才加载（灰块 → 彩色）；下面演示 CLS 成因——插入一张没有预留尺寸的图，内容会被硬生生挤下去。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">懒加载列表（滚动到底试试，注意预加载缓冲 rootMargin）</div>
+    <div class="viewport" id="viewport" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="ghost" id="btn-reset-viewport">重置列表</button>
+      <span class="badge green" id="loaded-count">已加载 0 张</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">CLS 现场：动态插入「图片」</div>
+    <div class="row" style="margin-top:8px">
+      <button class="danger" id="btn-inject-bad">❌ 无预留尺寸（会挤下去）</button>
+      <button id="btn-inject-good">✅ 有 aspect-ratio 预留（不跳）</button>
+    </div>
+    <div id="cls-box" style="margin-top:10px; border:1px dashed #e5e6eb; border-radius:8px; padding:10px;">
+      <p style="margin:0 0 8px">我是一段重要内容，谁也别想把我挤跑。</p>
+    </div>
+    <div class="tip" style="margin-top:10px">「图片」延迟 0.8 秒才出现（模拟网络）。无预留尺寸时它出现的一瞬间内容整体下移——这就是布局偏移；给容器写 aspect-ratio 后空间提前留好。</div>
+  </div>
+</div>
+
+<script>
+// ---------- 懒加载 ----------
+const viewport = document.getElementById('viewport')
+const loadedCount = document.getElementById('loaded-count')
+let loaded = 0
+
+const COLORS = ['#4a90ff', '#42b883', '#f5a623', '#e05a7a', '#8b6ff0', '#2fb3c4', '#e0805a', '#5aa0e0', '#a0d05a', '#c46fd6']
+
+function resetList() {
+  viewport.innerHTML = ''
+  loaded = 0
+  loadedCount.textContent = '已加载 0 张'
+  for (let i = 0; i < 12; i++) {
+    const ph = document.createElement('div')
+    ph.className = 'img-ph'
+    ph.dataset.src = COLORS[i % COLORS.length]
+    ph.textContent = `图片 #${i}（未加载）`
+    viewport.appendChild(ph)
+  }
+  lazyLoadImages()
+}
+
+// 文章第五节手写的懒加载（数据源换成颜色）
+function lazyLoadImages() {
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const img = entry.target
+        img.classList.add('loaded')
+        img.style.background = img.dataset.src
+        img.textContent = `图片：已加载 ✅`
+        io.unobserve(img)              // 加载一次后停止观察
+        loaded++
+        loadedCount.textContent = `已加载 ${loaded} 张`
+      }
+    },
+    { root: viewport, rootMargin: '200px 0px' }, // 提前 200px 预载
+  )
+  viewport.querySelectorAll('.img-ph').forEach((el) => io.observe(el))
+}
+resetList()
+document.getElementById('btn-reset-viewport').onclick = resetList
+
+// ---------- CLS 演示 ----------
+const clsBox = document.getElementById('cls-box')
+function inject(withRatio) {
+  // 清理上次注入
+  clsBox.querySelectorAll('.inject-img').forEach((el) => el.remove())
+  const holder = document.createElement('div')
+  if (withRatio) holder.style.aspectRatio = '3 / 1' // 提前占位
+  clsBox.appendChild(holder)
+  const img = document.createElement('div')
+  img.className = 'inject-img'
+  img.textContent = '加载中…'
+  holder.appendChild(img)
+  setTimeout(() => {
+    img.style.cssText = 'height:90px;display:flex;align-items:center;justify-content:center;color:#fff;background:#42b883;font-weight:700;border-radius:8px'
+    img.textContent = '图片已到达'
+  }, 800)
+}
+document.getElementById('btn-inject-bad').onclick = () => inject(false)
+document.getElementById('btn-inject-good').onclick = () => inject(true)
+</script>
+</body>
+</html>

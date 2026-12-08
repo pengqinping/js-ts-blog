@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="this 不是定义时确定的，而是调用时确定的。四大绑定规则与优先级、箭头函数的本质、手写 call/apply/bind 逐行实现，重点拆解 bind 返回函数被 new 调用时的语义陷阱。附绑定决策树图。">
+<title>JS·TS 深入系列 05：this 与手写三件套 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 05：this 与手写三件套</div>
+  <div class="article-head">
+    <span class="badge blue">进阶</span>
+    <h1>JS·TS 深入系列 05：this 与手写三件套</h1>
+    <p class="digest">this 不是定义时确定的，而是调用时确定的。四大绑定规则与优先级、箭头函数的本质、手写 call/apply/bind 逐行实现，重点拆解 bind 返回函数被 new 调用时的语义陷阱。附绑定决策树图。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-同一个函数-四种-this">开场：同一个函数，四种 this</a><a href="#一-核心模型-this-由-调用点-决定">一、核心模型：this 由「调用点」决定</a><a href="#二-箭头函数-唯一的-规则外-函数">二、箭头函数：唯一的「规则外」函数</a><a href="#三-手写-call-借尸还魂">三、手写 call：借尸还魂</a><a href="#四-手写-bind-真正的难点是-new-陷阱">四、手写 bind：真正的难点是 new 陷阱</a><a href="#五-面试高频">五、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-同一个函数-四种-this">开场：同一个函数，四种 this</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function who() { console.log(this) }
+
+const obj = { name: 'obj', who }
+
+who()                  // window（严格模式 undefined）—— 默认绑定
+obj.who()              // { name: 'obj', who } —— 隐式绑定
+who.call({ tag: 'call' })   // { tag: 'call' } —— 显式绑定
+new (obj.who.bind(obj))()   // who {} —— new 绑定赢了 bind！</code></pre></div>
+<p>四行代码同一个函数，<code class="inline">this</code> 四种结果，最后一行甚至「违反直觉」。要彻底掌握 <code class="inline">this</code>，只需要建立两个模型：<strong>绑定规则优先级</strong> + <strong>箭头函数例外</strong>。</p>
+<h2 id="一-核心模型-this-由-调用点-决定">一、核心模型：this 由「调用点」决定</h2>
+<p><code class="inline">this</code> 在函数<strong>定义时完全未知</strong>，在<strong>每次调用时</strong>根据调用点的形态确定。四大规则：</p>
+<p><img src="../assets/images/05-tree.png" alt="this 绑定决策树" loading="lazy"></p>
+<p><strong>规则 1：new 绑定</strong>——<code class="inline">new Fn()</code> 时 <code class="inline">this</code> 指向新建实例（上一篇已拆解 <code class="inline">[[Construct]]</code> 四步）。</p>
+<p><strong>规则 2：显式绑定</strong>——<code class="inline">fn.call(thisArg, ...)</code> / <code class="inline">fn.apply(thisArg, args)</code>，<code class="inline">this</code> 就是传入的对象；<code class="inline">fn.bind(thisArg)</code> 返回永久锁定 <code class="inline">this</code> 的新函数。</p>
+<p><strong>规则 3：隐式绑定</strong>——<code class="inline">obj.fn()</code> 时 <code class="inline">this</code> 指向调用点<strong>最近的对象</strong>（链式调用取最里层）：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const a = { b: { c: { fn: who } } }
+a.b.c.fn()   // this 是 a.b.c，不是 a</code></pre></div>
+<p><strong>规则 4：默认绑定</strong>——不属于以上任何情况的独立调用：非严格模式 <code class="inline">this</code> 为 <code class="inline">globalThis</code>，严格模式为 <code class="inline">undefined</code>。</p>
+<p><strong>优先级：new &gt; 显式（bind/call/apply）&gt; 隐式 &gt; 默认。</strong> 验证：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function Foo() { console.log(this.id) }
+const bound = Foo.bind({ id: 'bound' })
+new bound()     // 打印 {} —— 新实例没有 id，说明 this 是 new 出来的对象
+                // new 覆盖了 bind 的锁定（ES6 起 bind 内部用 new.target 判断）</code></pre></div>
+<h2 id="二-箭头函数-唯一的-规则外-函数">二、箭头函数：唯一的「规则外」函数</h2>
+<p>箭头函数没有自己的 <code class="inline">this</code> 绑定——它<strong>捕获定义时所在词法作用域的 this</strong>（本质就是上一篇讲的 <code class="inline">[[Environment]]</code>：this 被当作普通变量捕获进环境）。</p>
+<p>由此三条推论，全部可以推出来：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const arrow = () =&gt; console.log(this)
+arrow.call({ tag: 'call' })    // 打印定义处的 this —— call/apply/bind 对它无效
+new arrow()                    // TypeError: arrow is not a constructor
+                               // 没有 [[Construct]]，不能当构造器</code></pre></div>
+<ol>
+<li><strong>call/apply/bind 第一个参数对箭头函数无效</strong>（this 已在定义处锁定）；</li>
+<li><strong>箭头函数不能用 <code class="inline">new</code></strong>（引擎层面没有 <code class="inline">[[Construct]]</code> 内部方法）；</li>
+<li><strong>事件回调与定时器是箭头函数的主场</strong>——因为回调的调用点在宿主代码里，普通函数会掉进默认绑定：</li>
+</ol>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">class Counter {
+  count = 0
+  constructor() {
+    // 普通函数：this 是 undefined（严格模式）→ 报错
+    // 箭头函数：捕获 constructor 的 this，即实例
+    setTimeout(() =&gt; console.log(++this.count), 100)
+  }
+}</code></pre></div>
+<blockquote>工程约定：React class 组件时代「为什么 render 里的回调要 bind」就是同一个问题——绑定发生在 JSX 渲染时机，调用点已经丢失。这也是函数组件 + Hooks 方案诞生的原因之一。</blockquote>
+<h2 id="三-手写-call-借尸还魂">三、手写 call：借尸还魂</h2>
+<p><code class="inline">call</code> 的思路：把函数临时挂到目标对象上调用，用完删除。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">Function.prototype.myCall = function (thisArg, ...args) {
+  if (typeof this !== 'function') {
+    throw new TypeError('myCall 必须由函数调用')
+  }
+  // ① 规范处理：thisArg 为 null/undefined 时 → 全局对象；原始值 → 包装对象
+  const context = Object(thisArg ?? globalThis)
+  // ② 用 Symbol 避免覆盖对象已有属性
+  const key = Symbol('fn')
+  context[key] = this
+  // ③ 借用对象身份调用 → 隐式绑定生效，this 指向 context
+  const result = context[key](...args)
+  delete context[key]     // ④ 清理痕迹
+  return result
+}
+
+who.myCall({ tag: 'mine' })   // { tag: 'mine' }</code></pre></div>
+<p><code class="inline">apply</code> 只差参数形态：<code class="inline">myCall</code> 用剩余参数，<code class="inline">apply</code> 直接传数组（面试常顺手考察 <code class="inline">args</code> 的合法性校验）。</p>
+<h2 id="四-手写-bind-真正的难点是-new-陷阱">四、手写 bind：真正的难点是 new 陷阱</h2>
+<p>bind 返回的函数要满足两个语义：<strong>普通调用锁死 this</strong>，但 <strong><code class="inline">new</code> 调用时让 new 优先</strong>（上一篇验证过的行为）。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">Function.prototype.myBind = function (thisArg, ...boundArgs) {
+  if (typeof this !== 'function') {
+    throw new TypeError('myBind 必须由函数调用')
+  }
+  const original = this
+
+  function bound(...args) {
+    // 关键判断：new bound() 时，this 是新实例且沿原型链可达 bound.prototype
+    if (this instanceof bound) {
+      return original.apply(this, [...boundArgs, ...args])  // new 优先
+    }
+    return original.apply(thisArg, [...boundArgs, ...args])  // 普通调用锁定
+  }
+
+  // 维持原型链：让 new bound() 时 instanceof 检查成立，
+  // 且不执行原构造函数（Object.create 不触发 constructor）
+  if (original.prototype) {
+    bound.prototype = Object.create(original.prototype)
+  }
+  return bound
+}
+
+function Point(x, y) { this.x = x; this.y = y }
+const P = Point.myBind(null, 1)
+new P(2).x           // 1 —— 绑定参数生效
+new P(2) instanceof Point   // true —— 原型链维持</code></pre></div>
+<p>三个考点全部覆盖：<strong>预置参数（偏函数）</strong>、<strong>new 优先级</strong>、<strong>原型链不破坏</strong>。手写 bind 是面试中出现频率最高的手写题之一。</p>
+<h2 id="五-面试高频">五、面试高频</h2>
+<p><strong>Q1：this 的确定时机与规则优先级？</strong> 调用时确定；new &gt; 显式 &gt; 隐式 &gt; 默认。箭头函数除外——定义时捕获词法 this，永远不参与四规则。</p>
+<p><strong>Q2：为什么 call 对箭头函数无效？</strong> 箭头函数没有自己的 this 绑定，this 作为词法变量被捕获进 <code class="inline">[[Environment]]</code>，显式绑定改不了它。</p>
+<p><strong>Q3：手写 bind 有哪些坑？</strong> ① new 调用要放行（<code class="inline">instanceof</code> 判断）；② 原型链用 <code class="inline">Object.create</code> 维持；③ 预置参数与调用参数合并顺序。</p>
+<p><strong>Q4：非严格模式下 call(null) 的 this 是什么？</strong> <code class="inline">globalThis</code>；传原始值则被包装成对象（Number/String/Boolean 实例）。严格模式不转换，this 就是传入值本身。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>this 的全部复杂性 = 四条规则 + 一个优先级 + 一个箭头函数例外；</li>
+<li>隐式绑定看「调用点最近的对象」，显式绑定看传入值，默认绑定看严格模式；</li>
+<li>手写 bind 的灵魂是 <code class="inline">instanceof</code> 判断 + <code class="inline">Object.create</code> 维持原型链；</li>
+<li>箭头函数是词法 this，事件回调/定时器的第一选择。</li>
+</ul>
+<p>下一篇进入异步主战场：<strong>手写 Promise 源码</strong>。以 Promises/A+ 规范为骨架，从状态机到 then 链，逐行实现一个通过全部测试用例的 Promise。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：this 绑定规则判定</h2><a class="demo-open" href="../demos/05-this.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/05-this.html" title="交互 Demo：this 绑定规则判定" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../js-ts/04-原型链与继承.html">← JS·TS 深入系列 04：原型链与继承</a>
+    <a class="next" href="../js-ts/06-手写Promise源码.html">JS·TS 深入系列 06：手写 Promise 源码 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

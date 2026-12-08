@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 26：内核识别与特性检测面板</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">引擎系列 · Demo 26</span>
+    <h1>内核识别与特性检测面板</h1>
+    <p class="demo-desc">上半部分对你当前浏览器做真实的内核推断（UA + userAgentData），并演示 UA 里藏的迷惑信息；下半部分跑一组真实的特性检测——证明「检测能力比检测 UA 可靠」。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">推断结果（基于你当前浏览器，真实计算）</div>
+    <div class="spread" style="margin-top:8px">
+      <div><div class="label">渲染引擎</div><div class="value-box" id="render-engine">--</div></div>
+      <div><div class="label">JS 引擎</div><div class="value-box" id="js-engine">--</div></div>
+    </div>
+    <div class="log" id="ua-log" style="margin-top:10px"><span class="dim">--</span></div>
+    <div class="hint" style="margin-top:10px">看 UA 原文里同时有 Chrome 和 Safari 字样——这就是文章第五节说的「UA 不可信」的实锤。新版 Chrome 还会冻结 UA 的版本号。</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">特性检测面板（在你当前浏览器里真实执行）</div>
+    <table id="feature-table" style="margin-top:8px">
+      <thead><tr><th>能力</th><th>支持情况</th><th>检测方式</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <div class="label">文章第五节的手写兜底：safeIdleCallback 实测</div>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-idle">▶ 触发一次 safeIdleCallback</button>
+    </div>
+    <div class="log" id="idle-log" style="margin-top:10px"><span class="dim">--</span></div>
+    <div class="tip" style="margin-top:10px">无论你的浏览器是否支持 requestIdleCallback，这段代码都能工作——支持则走原生空闲调度，不支持则退化为 setTimeout 兜底。这就是「渐进增强」的具体形态。</div>
+  </div>
+</div>
+
+<script>
+// ---------- 内核推断（真实计算，非预设文案） ----------
+const ua = navigator.userAgent
+const uaData = navigator.userAgentData // Chromium 系新 API（可能为 undefined）
+
+function detectRenderEngine() {
+  if (uaData?.brands?.length) {
+    for (const b of uaData.brands) {
+      if (/Chromium/i.test(b.brand)) return 'Blink（userAgentData 确认 Chromium 系）'
+    }
+  }
+  if (/Chrome|Chromium|Edg\//.test(ua)) return 'Blink（推断依据：UA 含 Chrome/Edg）'
+  if (/Firefox\//.test(ua)) return 'Gecko（推断依据：UA 含 Firefox）'
+  if (/Safari/.test(ua) && !/Chrome/.test(ua)) return 'WebKit（推断依据：Safari 且无 Chrome 字样）'
+  return '无法确定'
+}
+function detectJsEngine() {
+  const re = detectRenderEngine()
+  if (re.includes('Blink')) return 'V8'
+  if (re.includes('Gecko')) return 'SpiderMonkey'
+  if (re.includes('WebKit')) return 'JavaScriptCore'
+  return '无法确定'
+}
+document.getElementById('render-engine').textContent = detectRenderEngine()
+document.getElementById('js-engine').textContent = detectJsEngine()
+
+document.getElementById('ua-log').innerHTML = `<div><span class="dim">navigator.userAgent：</span><br>${ua.replace(/</g, '&lt;')}</div>` +
+  (uaData ? `<div><span class="dim">userAgentData.brands：</span>${uaData.brands.map((b) => `${b.brand} ${b.version}`).join(' ｜ ')}</div>`
+    : `<div><span class="dim">userAgentData：你的浏览器不支持该新 API（正好证明「新特性时序差异」）</span></div>`)
+
+// ---------- 特性检测面板 ----------
+const FEATURES = [
+  { name: 'requestIdleCallback', check: () => typeof requestIdleCallback === 'function', how: "typeof requestIdleCallback === 'function'", note: 'Safari 至今不支持' },
+  { name: 'IntersectionObserver', check: () => typeof IntersectionObserver !== 'undefined', how: "typeof IntersectionObserver !== 'undefined'", note: '懒加载篇的主角' },
+  { name: 'structuredClone', check: () => typeof structuredClone === 'function', how: "typeof structuredClone === 'function'", note: '迟到多年的标准 API' },
+  { name: 'Web Components (customElements)', check: () => typeof customElements !== 'undefined', how: "typeof customElements !== 'undefined'" },
+  { name: 'Service Worker', check: () => 'serviceWorker' in navigator, how: "'serviceWorker' in navigator", note: '仅 HTTPS' },
+  { name: 'WebAssembly', check: () => typeof WebAssembly !== 'undefined', how: "typeof WebAssembly !== 'undefined'" },
+  { name: 'AbortController', check: () => typeof AbortController === 'function', how: "typeof AbortController === 'function'" },
+  { name: 'CSS 容器查询 (@supports)', check: () => CSS.supports?.('container-type: inline-size') ?? false, how: "CSS.supports('container-type: inline-size')" },
+]
+const tbody = document.querySelector('#feature-table tbody')
+tbody.innerHTML = FEATURES.map((f) => {
+  let ok = false
+  try { ok = f.check() } catch (e) { ok = false }
+  return `<tr><td>${f.name}${f.note ? `<br><span class="label">${f.note}</span>` : ''}</td>
+    <td><span class="badge ${ok ? 'green' : 'red'}">${ok ? '✅ 支持' : '❌ 不支持'}</span></td>
+    <td><code style="font-size:11px">${f.how}</code></td></tr>`
+}).join('')
+
+// ---------- safeIdleCallback 兜底实测 ----------
+function safeIdleCallback(cb, timeout = 2000) {
+  if (typeof requestIdleCallback === 'function') {
+    return requestIdleCallback(cb, { timeout })
+  }
+  return setTimeout(() => cb({ timeRemaining: () => 0, didTimeout: true }), 0)
+}
+const idleLog = document.getElementById('idle-log')
+document.getElementById('btn-idle').onclick = () => {
+  const path = typeof requestIdleCallback === 'function' ? '原生 requestIdleCallback' : 'setTimeout 兜底（Safari 路径）'
+  idleLog.innerHTML += `<div>当前走的是：<span class="hot">${path}</span></div>`
+  safeIdleCallback((deadline) => {
+    idleLog.innerHTML += `<div>回调执行：timeRemaining=${deadline.timeRemaining().toFixed ? deadline.timeRemaining().toFixed(1) : deadline.timeRemaining()}ms，didTimeout=${deadline.didTimeout ?? false}</div>`
+  })
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="JavaScript / TypeScript 与浏览器底层机制系列博客：执行上下文、事件循环、闭包、Promise、类型系统，以及 DOM、事件、存储、网络、渲染、性能与安全，多数篇目附浏览器可交互 Demo。">
+<title>首页 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="index.html">首页</a>
+    <a href="js-ts/index.html">JS·TS 深入系列</a><a href="browser/index.html">浏览器深入系列</a><a href="engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="home">
+  <section class="hero">
+    <div class="hero-inner">
+      <h1>JS·TS 与浏览器深入系列</h1>
+      <p class="hero-sub">原理 → 源码 → 手写 → 面试，每篇配可交互 Demo</p>
+      <div class="hero-actions"><a class="btn primary" href="js-ts/index.html">JS·TS 深入系列 →</a><a class="btn ghost" href="browser/index.html">浏览器深入系列 →</a></div>
+      <div class="hero-stats"><span><strong>13</strong> 篇JS·TS 深入系列</span><span><strong>8</strong> 篇浏览器深入系列</span><span><strong>6</strong> 篇引擎深入系列</span></div>
+    </div>
+  </section>
+  <section class="section">
+  <div class="section-head">
+    <h2>JS·TS 深入系列 · 13 篇</h2>
+    <p>执行上下文 → 事件循环 → 闭包 → Promise → 类型系统 → 编译器</p>
+  </div>
+  <div class="cards"><a class="card" href="js-ts/00-导读-知识地图与学习方法.html">
+    <div class="card-top"><span class="num">01</span></div>
+    <h3>JS·TS 深入系列 00：导读与知识地图</h3>
+    
+    <span class="card-link">阅读 →</span>
+  </a>
+<a class="card" href="js-ts/01-执行上下文与调用栈.html">
+    <div class="card-top"><span class="badge green">基础</span><span class="num">02</span></div>
+    <h3>JS·TS 深入系列 01：执行上下文与调用栈</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/02-事件循环与宏微任务.html">
+    <div class="card-top"><span class="badge green">基础</span><span class="num">03</span></div>
+    <h3>JS·TS 深入系列 02：事件循环与宏微任务</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/03-闭包的底层实现与内存模型.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">04</span></div>
+    <h3>JS·TS 深入系列 03：闭包的底层实现与内存</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/04-原型链与继承.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">05</span></div>
+    <h3>JS·TS 深入系列 04：原型链与继承</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/05-this绑定与手写call-apply-bind.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">06</span></div>
+    <h3>JS·TS 深入系列 05：this 与手写三件套</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/06-手写Promise源码.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">07</span></div>
+    <h3>JS·TS 深入系列 06：手写 Promise 源码</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/07-async-await与生成器原理.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">08</span></div>
+    <h3>JS·TS 深入系列 07：async/await 与生成器原理</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/08-手写高频工具函数.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">09</span></div>
+    <h3>JS·TS 深入系列 08：手写高频工具函数</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/09-TS类型系统与工具类型源码.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">10</span></div>
+    <h3>JS·TS 深入系列 09：TS 类型系统与工具类型源码</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/10-类型体操方法论.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">11</span></div>
+    <h3>JS·TS 深入系列 10：类型体操方法论</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/11-TS编译器架构.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">12</span></div>
+    <h3>JS·TS 深入系列 11：TS 编译器架构</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="js-ts/12-面试题精编与知识收束.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">13</span></div>
+    <h3>JS·TS 深入系列 12：面试题精编与知识收束</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a></div>
+</section>
+<section class="section alt">
+  <div class="section-head">
+    <h2>浏览器深入系列 · 8 篇</h2>
+    <p>DOM → 事件 → 存储 → 网络 → 渲染 → 性能 → 安全 → 跨端，每篇配交互 Demo</p>
+  </div>
+  <div class="cards"><a class="card" href="browser/13-浏览器01-DOM树与节点操作.html">
+    <div class="card-top"><span class="badge green">基础</span><span class="num">01</span></div>
+    <h3>浏览器深入系列 01：DOM 树与节点操作</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="browser/14-浏览器02-事件机制与事件委托.html">
+    <div class="card-top"><span class="badge green">基础</span><span class="num">02</span></div>
+    <h3>浏览器深入系列 02：事件机制与事件委托</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="browser/15-浏览器03-浏览器存储全景.html">
+    <div class="card-top"><span class="badge green">基础</span><span class="num">03</span></div>
+    <h3>浏览器深入系列 03：浏览器存储全景</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="browser/16-浏览器04-网络请求与跨域.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">04</span></div>
+    <h3>浏览器深入系列 04：网络请求与跨域</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="browser/17-浏览器05-渲染管线.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">05</span></div>
+    <h3>浏览器深入系列 05：渲染管线</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="browser/18-浏览器06-性能优化与WebVitals.html">
+    <div class="card-top"><span class="badge blue">进阶</span><span class="num">06</span></div>
+    <h3>浏览器深入系列 06：性能优化与 Web Vitals</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="browser/19-浏览器07-浏览器安全.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">07</span></div>
+    <h3>浏览器深入系列 07：浏览器安全</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="browser/20-浏览器08-进阶能力与跨端原理.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">08</span></div>
+    <h3>浏览器深入系列 08：进阶能力与跨端原理</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a></div>
+</section>
+<section class="section">
+  <div class="section-head">
+    <h2>引擎深入系列 · 6 篇</h2>
+    <p>多进程架构 → V8 执行管线 → 垃圾回收 → 从 URL 到像素 → 合成器与 GPU</p>
+  </div>
+  <div class="cards"><a class="card" href="engine/21-引擎01-浏览器多进程架构.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">01</span></div>
+    <h3>引擎深入系列 01：浏览器多进程架构</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="engine/22-引擎02-V8执行管线.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">02</span></div>
+    <h3>引擎深入系列 02：V8 执行管线</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="engine/23-引擎03-V8垃圾回收.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">03</span></div>
+    <h3>引擎深入系列 03：V8 垃圾回收</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="engine/24-引擎04-从URL到像素.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">04</span></div>
+    <h3>引擎深入系列 04：从 URL 到像素的完整旅程</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="engine/25-引擎05-合成器与GPU.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">05</span></div>
+    <h3>引擎深入系列 05：合成器与 GPU</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="engine/26-引擎06-浏览器内核版图与兼容性.html">
+    <div class="card-top"><span class="badge purple">高级</span><span class="num">06</span></div>
+    <h3>引擎深入系列 06：浏览器内核版图与兼容性</h3>
+    
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a></div>
+</section>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="assets/highlight.min.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

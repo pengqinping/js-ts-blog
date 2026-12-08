@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="闭包不是背出来的面试概念，而是 V8 里真实存在的堆上数据结构。拆解变量捕获、[[Environment]] 与 Context 的关系，解释 var/let 循环闭包差异的规范根源，给出内存泄漏的判定方法。">
+<title>JS·TS 深入系列 03：闭包的底层实现与内存 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 03：闭包的底层实现与内存</div>
+  <div class="article-head">
+    <span class="badge blue">进阶</span>
+    <h1>JS·TS 深入系列 03：闭包的底层实现与内存</h1>
+    <p class="digest">闭包不是背出来的面试概念，而是 V8 里真实存在的堆上数据结构。拆解变量捕获、[[Environment]] 与 Context 的关系，解释 var/let 循环闭包差异的规范根源，给出内存泄漏的判定方法。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-一个计时器的-记忆">开场：一个计时器的「记忆」</a><a href="#一-定义-闭包-函数-它捕获的环境">一、定义：闭包 = 函数 + 它捕获的环境</a><a href="#二-v8-的取舍-变量为什么会被-搬-到堆上">二、V8 的取舍：变量为什么会被「搬」到堆上</a><a href="#三-经典争议题-for-循环里的-var-与-let">三、经典争议题：for 循环里的 var 与 let</a><a href="#四-闭包与-gc-什么时候真的会泄漏">四、闭包与 GC：什么时候真的会泄漏？</a><a href="#五-面试高频">五、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-一个计时器的-记忆">开场：一个计时器的「记忆」</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function makeCounter() {
+  let count = 0
+  return function () {
+    return ++count
+  }
+}
+const counter = makeCounter()
+counter() // 1
+counter() // 2</code></pre></div>
+<p><code class="inline">makeCounter</code> 早就执行完了，局部变量 <code class="inline">count</code> 按理说应该随栈帧销毁——为什么 <code class="inline">counter</code> 还能继续读写它？</p>
+<p>教科书答案是「函数与其词法作用域的组合」。这句话没错，但本篇的目标是把它落到 V8 的<strong>真实数据结构</strong>上：闭包到底「住」在哪里？谁在给它续命？</p>
+<h2 id="一-定义-闭包-函数-它捕获的环境">一、定义：闭包 = 函数 + 它捕获的环境</h2>
+<p>ECMAScript 规范中，每个函数对象都有一个内部槽 <code class="inline">[[Environment]]</code>，指向<strong>定义它时的词法环境</strong>。调用函数时，新建执行上下文的 outer 就取自这个槽（上一篇的 Context 链由此而来）。</p>
+<p><strong>闭包没有专门的「闭包对象」类型</strong>——它是：函数对象（携带 <code class="inline">[[Environment]]</code>）+ 被捕获变量所在的堆上环境对象。两者合起来的引用关系，才叫闭包。</p>
+<p><img src="../assets/images/03-closure.png" alt="闭包的内存引用关系" loading="lazy"></p>
+<p>把 <code class="inline">makeCounter</code> 的例子画进内存：</p>
+<div class="code-block"><pre><code>counter (函数对象)                  堆
+  └ [[Environment]] ────────→  Context { count: 2 }
+                                    ↑
+栈上没有任何东西再引用它，
+但 GC 可达性分析沿函数对象可达 → 不回收</code></pre></div>
+<p>这就是全部答案：<strong><code class="inline">count</code> 没有住在栈上，而是住在堆上的 Context 里；只要函数对象可达，Context 就可达</strong>。</p>
+<h2 id="二-v8-的取舍-变量为什么会被-搬-到堆上">二、V8 的取舍：变量为什么会被「搬」到堆上</h2>
+<p>V8 执行函数时变量本来分配在栈帧上，速度快、随栈销毁。但预解析阶段（PreParser）会做<strong>作用域分析</strong>，发现这些情况时改走堆分配：</p>
+<ol>
+<li>变量被<strong>嵌套函数引用</strong>（即将被捕获）→ 分配到堆上 Context；</li>
+<li>变量被 <code class="inline">eval</code> 或 <code class="inline">with</code> 触及 → 保守处理，同样堆分配。</li>
+</ol>
+<p>V8 源码里这个信息记录在 <code class="inline">ScopeInfo</code>（每个作用域的「清单」：变量名、槽位、是否 context-allocated）。简化示意：</p>
+<div class="code-block"><pre><code>// 简化示意（源自 V8 src/ast/scopes.h 的 Scope/ScopeInfo 设计）
+Scope {
+  variables: [ { name: 'count', mode: LET, location: CONTEXT_SLOT } ]
+  // location 决定变量住栈（LOCAL）还是住堆上的 Context（CONTEXT_SLOT）
+}</code></pre></div>
+<p><strong>没有被捕获的变量永远留在栈上</strong>。所以「函数里用了局部变量」≠「闭包泄漏」——V8 做了精确到<strong>变量级</strong>的分析，只有真正被内层函数引用的变量才进堆。</p>
+<h2 id="三-经典争议题-for-循环里的-var-与-let">三、经典争议题：for 循环里的 var 与 let</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">for (var i = 0; i &lt; 3; i++) {
+  setTimeout(() =&gt; console.log(i))   // 3 3 3
+}
+for (let i = 0; i &lt; 3; i++) {
+  setTimeout(() =&gt; console.log(i))   // 0 1 2
+}</code></pre></div>
+<p>用本篇模型解释，而不是背「块级作用域」：</p>
+<ul>
+<li><strong>var 版本</strong>：<code class="inline">i</code> 提升到函数（全局）变量环境，<strong>只有一个绑定</strong>。三个闭包的 <code class="inline">[[Environment]]</code> 指向<strong>同一个环境</strong>，循环跑完后 <code class="inline">i === 3</code>，所以都输出 3。</li>
+<li><strong>let 版本</strong>：规范为每次迭代创建一个<strong>新的词法环境</strong>（规范算法 <code class="inline">CreatePerIterationEnvironment</code>：复制上一轮的绑定再更新），三个闭包捕获的是<strong>三个不同的环境</strong>，各自记住当轮的 <code class="inline">i</code>。</li>
+</ul>
+<p>一句话总结：<strong>var 的循环体共享一个环境，let 的每轮迭代复制出一个新环境</strong>——这是规范层面的行为，引擎照规范实现而已。</p>
+<h2 id="四-闭包与-gc-什么时候真的会泄漏">四、闭包与 GC：什么时候真的会泄漏？</h2>
+<p>GC 用<strong>可达性分析</strong>：从根（全局对象、当前调用栈、<code class="inline">WeakRef</code> 注册表等）出发，沿引用图遍历，不可达的对象回收。</p>
+<p>由此得出闭包不泄漏的判定法：<strong>只要捕获的 Context 不再被任何可达对象引用，整体一起回收</strong>。<code class="inline">counter = null</code> 之后，函数对象与 Context 都变成垃圾。</p>
+<p>真正常见的泄漏，反而是「闭包活得太久」的间接形态：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 1. 意外全局：漏写声明
+function handler() { leaked = bigData }   // leaked 挂到全局，永不回收
+
+// 2. 定时器持有闭包
+const timer = setInterval(() =&gt; console.log(hugeArray), 1000)
+// clearTimer 之前，hugeArray 一直可达
+
+// 3. 事件监听不清理
+el.addEventListener('click', () =&gt; console.log(state))
+// 组件销毁但 el 常驻（如挂在 document 上）→ state 不可回收</code></pre></div>
+<p>共同模式：<strong>长生命周期对象（全局 / 定时器 / 常驻 DOM）捕获了短生命周期的大对象</strong>。排查工具：Chrome DevTools 的 Memory 面板做 Heap Snapshot，搜索 <code class="inline">Detached</code> 与 Retainers 链。</p>
+<p>ES2021+ 的兜底工具：<code class="inline">WeakRef</code>（弱引用，不阻止回收）与 <code class="inline">FinalizationRegistry</code>（回收后回调）：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">let cache = new WeakRef(buildBigThing())
+cache.deref()   // 活着就返回对象，被回收则返回 undefined</code></pre></div>
+<h2 id="五-面试高频">五、面试高频</h2>
+<p><strong>Q1：闭包的本质是什么？</strong> 函数对象携带的 <code class="inline">[[Environment]]</code> 槽 + 被捕获变量所在的堆上 Context。本质是「跨栈帧的变量生命周期延长」。</p>
+<p><strong>Q2：闭包为什么不被回收？什么时候回收？</strong> GC 可达性：函数对象可达 → 其 <code class="inline">[[Environment]]</code> 可达 → Context 不回收。断开对函数对象的引用（置 null / 移除监听 / 清定时器）后整体回收。</p>
+<p><strong>Q3：var 和 let 在循环闭包中为什么表现不同？</strong> var 共享一个绑定；let 每轮迭代由规范创建新词法环境（<code class="inline">CreatePerIterationEnvironment</code>），闭包各自捕获当轮绑定。</p>
+<p><strong>Q4：闭包一定导致内存泄漏吗？</strong> 不是。V8 做变量级分析，未捕获的变量留在栈上随帧销毁；被捕获的变量只要整体不可达就正常回收。泄漏来自长生命周期对象对短生命周期大对象的持有。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>闭包 = 函数对象的 <code class="inline">[[Environment]]</code> + 堆上 Context，没有神秘的「闭包类型」；</li>
+<li>V8 在预解析的作用域分析中决定变量住栈还是住堆（<code class="inline">ScopeInfo</code> 的 <code class="inline">CONTEXT_SLOT</code>）；</li>
+<li>for 循环差异的根源是规范为 let 每轮创建新环境；</li>
+<li>判泄漏看可达性，防泄漏断引用；<code class="inline">WeakRef</code> 是手动的兜底手段。</li>
+</ul>
+<p>下一篇：<strong>原型链与继承</strong>。<code class="inline">new</code> 关键字背后发生了什么？<code class="inline">instanceof</code> 是怎么「顺着链找」的？class 编译成 ES5 之后长什么样？我们逐一拆解。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：闭包输出题与闭包计数器</h2><a class="demo-open" href="../demos/03-closure.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/03-closure.html" title="交互 Demo：闭包输出题与闭包计数器" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../js-ts/02-事件循环与宏微任务.html">← JS·TS 深入系列 02：事件循环与宏微任务</a>
+    <a class="next" href="../js-ts/04-原型链与继承.html">JS·TS 深入系列 04：原型链与继承 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

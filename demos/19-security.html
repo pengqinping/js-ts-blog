@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 19：XSS 注入现场与转义防御</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .comment-box { border: 1px solid #e5e6eb; border-radius: 8px; padding: 12px; margin-top: 8px; background: #fafafa; }
+  .comment-box .author { font-size: 12px; color: #646a73; margin-bottom: 6px; }
+  .attacked { outline: 2px solid #f54a45; background: #ffece8; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">浏览器系列 · Demo 19</span>
+    <h1>XSS 注入现场与转义防御</h1>
+    <p class="demo-desc">把恶意「评论」分别用 innerHTML（危险）和 textContent（安全）渲染到评论区。innerHTML 会让 payload 里的 &lt;img onerror&gt; 真的执行——本 Demo 把它拦截在本地、只打 log，不会真的发请求。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">评论输入（试试默认 payload，也可以自己改）</div>
+    <textarea id="in-comment" rows="3" style="width:100%;margin-top:8px;font-family:ui-monospace,Menlo,monospace;font-size:12px">&lt;img src=x onerror="steal()"&gt; 好文！&lt;b&gt;赞&lt;/b&gt;</textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="danger" id="btn-render-raw">❌ innerHTML 渲染</button>
+      <button id="btn-render-safe">✅ textContent / 转义渲染</button>
+      <button class="ghost" id="btn-escape-view">先看看转义后长什么样</button>
+    </div>
+    <div class="value-box" id="escape-view" style="margin-top:12px; display:none"></div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <div style="flex:1">
+        <div class="label">评论区 A：innerHTML 渲染（无防御）</div>
+        <div class="comment-box" id="box-raw">
+          <div class="author">用户 qc：</div>
+          <div class="content">（这里会被注入）</div>
+        </div>
+      </div>
+      <div style="flex:1">
+        <div class="label">评论区 B：textContent 渲染（安全）</div>
+        <div class="comment-box" id="box-safe">
+          <div class="author">用户 qc：</div>
+          <div class="content">（这里只会显示文本）</div>
+        </div>
+      </div>
+    </div>
+    <div class="hint" style="margin-top:12px">steal() 模拟攻击者的收 Cookie 服务器：一旦 XSS 成功，评论区 A 会亮红框，log 区出现「Cookie 被外传」。评论区 B 里所有内容都只是文字。</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">攻击日志（模拟「攻击者的服务器收到的内容」）</div>
+    <div class="log" id="attack-log" style="margin-top:8px"><span class="dim">--</span></div>
+    <button class="ghost" id="btn-reset" style="margin-top:10px">重置现场</button>
+  </div>
+</div>
+
+<script>
+const inComment = document.getElementById('in-comment')
+const boxRaw = document.getElementById('box-raw')
+const boxSafe = document.getElementById('box-safe')
+const attackLog = document.getElementById('attack-log')
+const escapeView = document.getElementById('escape-view')
+
+// 文章第二节手写的最小转义函数
+function escapeHTML(str) {
+  return str
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+// 模拟"攻击者服务器"：只记录，不发网络请求
+function steal() {
+  boxRaw.classList.add('attacked')
+  const cookies = 'session=abc123; theme=dark'
+  const line = document.createElement('div')
+  line.innerHTML = `<span class="hot">[XSS 成功]</span> img.onerror 已执行 → 假装的请求已发出：evil.com?cookie=${cookies}`
+  if (attackLog.firstElementChild && attackLog.firstElementChild.classList.contains('dim')) attackLog.innerHTML = ''
+  attackLog.appendChild(line)
+  attackLog.scrollTop = attackLog.scrollHeight
+}
+window.steal = steal // 模拟全局污染：注入脚本通常就是冲着全局函数/cookie 去的
+
+document.getElementById('btn-render-raw').onclick = () => {
+  boxRaw.querySelector('.content').innerHTML = inComment.value // 危险 API
+  attackLog.insertAdjacentHTML('afterbegin', '<div><span class="dim">innerHTML 渲染完成，注意评论区 A 的状态</span></div>')
+}
+
+document.getElementById('btn-render-safe').onclick = () => {
+  boxSafe.querySelector('.content').textContent = inComment.value // 天然免疫
+  attackLog.insertAdjacentHTML('afterbegin', '<div><span class="dim">textContent 渲染完成：payload 全部变成了可见文字</span></div>')
+}
+
+document.getElementById('btn-escape-view').onclick = () => {
+  escapeView.style.display = 'block'
+  escapeView.textContent = escapeHTML(inComment.value)
+}
+
+document.getElementById('btn-reset').onclick = () => {
+  boxRaw.classList.remove('attacked')
+  boxRaw.querySelector('.content').textContent = '（这里会被注入）'
+  boxSafe.querySelector('.content').textContent = '（这里只会显示文本）'
+  attackLog.innerHTML = '<span class="dim">--</span>'
+  escapeView.style.display = 'none'
+}
+</script>
+</body>
+</html>

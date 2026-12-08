@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="TypeScript 的类型是编译期逻辑系统：结构化类型、类型收窄流程、条件类型与 infer、映射修饰符，最后把 Partial/Record/Omit/ReturnType 等内置工具类型的源码逐行拆开。">
+<title>JS·TS 深入系列 09：TS 类型系统与工具类型源码 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 09：TS 类型系统与工具类型源码</div>
+  <div class="article-head">
+    <span class="badge purple">高级</span>
+    <h1>JS·TS 深入系列 09：TS 类型系统与工具类型源码</h1>
+    <p class="digest">TypeScript 的类型是编译期逻辑系统：结构化类型、类型收窄流程、条件类型与 infer、映射修饰符，最后把 Partial/Record/Omit/ReturnType 等内置工具类型的源码逐行拆开。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-ts-在运行什么-什么时候运行">开场：TS 在运行什么、什么时候运行</a><a href="#一-结构化类型-鸭子判定的边界">一、结构化类型：鸭子判定的边界</a><a href="#二-类型收窄-从宽到窄的证明链">二、类型收窄：从宽到窄的证明链</a><a href="#三-条件类型与-infer-类型的-if-和模式匹配">三、条件类型与 infer：类型的 if 和模式匹配</a><a href="#四-映射修饰符-与-readonly-的加减号">四、映射修饰符：`?` 与 `readonly` 的加减号</a><a href="#五-内置工具类型源码逐行-lib-es5-d-ts">五、内置工具类型源码逐行（lib.es5.d.ts）</a><a href="#六-面试高频">六、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-ts-在运行什么-什么时候运行">开场：TS 在运行什么、什么时候运行</h2>
+<p>一句话定义：<strong>TypeScript 是一个「在 JS 运行之前运行」的静态类型检查器</strong>。它编译产物里没有任何类型信息（类型擦除），但编译期它帮你证明了大多数运行时错误不可能发生。</p>
+<p>要真正用好 TS，需要理解它的类型系统三个核心设计：<strong>结构化类型、类型收窄、可编程的类型运算</strong>。本篇前半讲设计与收窄，后半把内置工具类型的源码逐行拆开。</p>
+<h2 id="一-结构化类型-鸭子判定的边界">一、结构化类型：鸭子判定的边界</h2>
+<p>TS 判断类型兼容只看<strong>形状（shape）</strong>，不看名字或继承关系：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">interface Point2D { x: number; y: number }
+interface Named { x: number; y: number; name: string }
+
+const named: Named = { x: 1, y: 2, name: 'p' }
+const p: Point2D = named            // 兼容：Named 的形状覆盖 Point2D</code></pre></div>
+<p>这带来两个常考的边界行为：</p>
+<p><strong>1. 「多余属性」只在字面量直接赋值时报错</strong>——对象字面量会被「过严检查」（freshness 检查），但通过变量中转就放行：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const extra = { x: 1, y: 2, z: 3 }
+const p: Point2D = extra     // OK：z 不影响结构兼容
+const q: Point2D = { x: 1, y: 2, z: 3 }   // Error：字面量直接检查</code></pre></div>
+<p><strong>2. 想要「名义类型」用品牌（brand）技巧</strong>——用字段让两个同形类型不再兼容：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type UserId = string &amp; { readonly __brand: 'UserId' }
+function validate(id: string): UserId { return id as UserId }
+function loadUser(id: UserId) { /* 只接受带品牌的 id */ }
+loadUser('abc')            // Error —— 防「两个 string 参数传反」的经典手法</code></pre></div>
+<h2 id="二-类型收窄-从宽到窄的证明链">二、类型收窄：从宽到窄的证明链</h2>
+<p>TS 的类型是<strong>流分析</strong>出来的：控制流走到某个点时，变量类型被自动「收窄」。</p>
+<p><img src="../assets/images/09-narrowing.png" alt="类型收窄的流程与手段" loading="lazy"></p>
+<p>五种收窄手段，按常用度排列：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type Shape =
+  | { kind: 'circle'; radius: number }
+  | { kind: 'square'; size: number }
+  | { kind: 'triangle'; a: number; b: number; c: number }
+
+// ① 判别联合（最推荐）：共享的字面量字段做开关
+function area(s: Shape) {
+  switch (s.kind) {
+    case 'circle':  return Math.PI * s.radius ** 2
+    case 'square':  return s.size ** 2
+    default:        s satisfies never   // ② exhaustiveness：加新分支编译即报错
+  }
+}
+
+// ③ typeof —— 只能收窄 JS 的八种基础类型（typeof null === 'object' 的坑 TS 也如实反映）
+// ④ instanceof —— 收窄到构造函数实例（原型链的编译期版）
+// ⑤ in 操作符 —— 判断字段存在性
+if ('radius' in s) { /* s 是 circle */ }</code></pre></div>
+<p><strong><code class="inline">never</code> 是空集</strong>：没有任何值能赋给 never。收窄穷尽后剩下的类型就是 never——「unreachable code」的编译期表达，<code class="inline">satisfies never</code> 断言是新分支漏网的保险丝。</p>
+<h2 id="三-条件类型与-infer-类型的-if-和模式匹配">三、条件类型与 infer：类型的 if 和模式匹配</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type IsString&lt;T&gt; = T extends string ? true : false
+type A = IsString&lt;'hi'&gt;     // true
+type B = IsString&lt;42&gt;       // false</code></pre></div>
+<p><strong>分发（distributive）</strong>：条件类型的类型参数若是<strong>裸写</strong>的联合类型，会逐成员分发：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type ToArray&lt;T&gt; = T extends any ? T[] : never
+type R = ToArray&lt;string | number&gt;   // string[] | number[]（而不是 (string|number)[]）
+
+// 阻止分发：套一层元组
+type ToArrayNonDist&lt;T&gt; = [T] extends [any] ? T[] : never
+type R2 = ToArrayNonDist&lt;string | number&gt;   // (string | number)[]</code></pre></div>
+<p><strong>infer 在推断位置解构</strong>——像正则的捕获组：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type ElementType&lt;T&gt; = T extends (infer E)[] ? E : never
+type E = ElementType&lt;string[]&gt;            // string
+
+type ReturnType&lt;T extends (...args: any) =&gt; any&gt; =
+  T extends (...args: any) =&gt; infer R ? R : any
+
+type Reverse&lt;T extends (...args: any) =&gt; any&gt; =
+  T extends (...args: infer P) =&gt; any
+    ? (...args: Reverse2&lt;P&gt;) =&gt; any : never   // 参数反转的体操基础</code></pre></div>
+<h2 id="四-映射修饰符-与-readonly-的加减号">四、映射修饰符：<code class="inline">?</code> 与 <code class="inline">readonly</code> 的加减号</h2>
+<p>映射类型上可以<strong>加或减</strong>修饰符，这是理解所有内置工具类型的钥匙：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type Mutable&lt;T&gt; = { -readonly [P in keyof T]: T[P] }     // 减 readonly
+type Concrete&lt;T&gt; = { [P in keyof T]-?: T[P] }            // 减可选</code></pre></div>
+<h2 id="五-内置工具类型源码逐行-lib-es5-d-ts">五、内置工具类型源码逐行（lib.es5.d.ts）</h2>
+<p>这些定义每天都编译进你的项目，但很多人从没读过源码。逐个拆：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// 把所有属性变成可选 —— 映射 + 加 ?
+type Partial&lt;T&gt; = { [P in keyof T]?: T[P] }
+
+// 与 Partial 相反 —— 映射 + 减 ?（-?：去掉可选标记）
+type Required&lt;T&gt; = { [P in keyof T]-?: T[P] }
+
+// 全部只读 —— 映射 + 加 readonly
+type Readonly&lt;T&gt; = { readonly [P in keyof T]: T[P] }
+
+// 挑选 K 个键 —— K 是 keyof T 的子集（约束保证只能挑已有的键）
+type Pick&lt;T, K extends keyof T&gt; = { [P in K]: T[P] }
+
+// 排除后挑选 —— Omit 的实现：先 Exclude 再 Pick
+type Omit&lt;T, K extends keyof any&gt; = Pick&lt;T, Exclude&lt;keyof T, K&gt;&gt;
+
+// 键值映射：K 作键集，T 作统一值类型
+type Record&lt;K extends keyof any, T&gt; = { [P in K]: T }
+// keyof any === string | number | symbol，所以 Record&lt;'a'|'b', string&gt; 能成立</code></pre></div>
+<p><code class="inline">Exclude/Extract</code> 用的是<strong>分发条件类型</strong>——这就是为什么它们对联合类型有效：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// 逐成员分发：T 的每个成员问一次「你 extends U 吗」
+type Exclude&lt;T, U&gt; = T extends U ? never : T
+type Extract&lt;T, U&gt; = T extends U ? T : never
+
+type T1 = Exclude&lt;'a' | 'b' | 'c', 'a'&gt;        // 'b' | 'c'
+type T2 = Extract&lt;string | number | (() =&gt; void), Function&gt;   // () =&gt; void</code></pre></div>
+<p><code class="inline">ReturnType/Parameters</code> 是 <strong>infer + 条件类型</strong>的组合：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type Parameters&lt;T extends (...args: any) =&gt; any&gt; =
+  T extends (...args: infer P) =&gt; any ? P : never
+type ReturnType&lt;T extends (...args: any) =&gt; any&gt; =
+  T extends (...args: any) =&gt; infer R ? R : any
+
+// 4.5+ 的 Awaited：递归解包 Promise
+type Awaited&lt;T&gt; = T extends PromiseLike&lt;infer V&gt; ? Awaited&lt;V&gt; : T</code></pre></div>
+<p><strong>Omit 的历史教训</strong>（面试偶尔考）：早期版本是 <code class="inline">Pick&lt;T, Exclude&lt;keyof T, K&gt;&gt;</code>，K 不受约束导致可以「Omit 出不存在的键」；3.5 收紧为 <code class="inline">keyof any</code>，同时修正了与 index signature 的兼容问题——工具类型的设计也在随版本演进。</p>
+<h2 id="六-面试高频">六、面试高频</h2>
+<p><strong>Q1：TS 如何判断两个类型兼容？</strong> 结构化兼容（看形状不看名字）；想名义化用 brand 技巧。多余属性只在字面量直接赋值时报错。</p>
+<p><strong>Q2：分发条件类型是什么？怎么阻止？</strong> 裸类型参数收到联合类型时逐成员分发；套元组 <code class="inline">[T] extends [U]</code> 阻止。Partial 里的映射不是条件类型，天然不分发。</p>
+<p><strong>Q3：手写一个 MyPick？</strong> <code class="inline">type MyPick&lt;T, K extends keyof T&gt; = { [P in K]: T[P] }</code>——映射类型 + 约束，两行讲完映射与 keyof。</p>
+<p><strong>Q4：never 有什么用？</strong> 空集类型：穷尽检查的保险丝（default 分支 <code class="inline">satisfies never</code>）、Exclude 的「删除成员」载体、函数永不返回的返回类型。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>TS = 编译期逻辑系统：结构化判定 + 流分析收窄 + 可编程类型运算；</li>
+<li>收窄五件套：判别联合、typeof、instanceof、in、穷尽性检查（never）；</li>
+<li>条件类型是 if，infer 是解构，映射是 for 循环——三者组合出全部工具类型；</li>
+<li>内置工具类型源码都在 <code class="inline">lib.es5.d.ts</code>，读懂它们等于读懂一半的 TS 类型体操。</li>
+</ul>
+<p>下一篇：<strong>类型体操方法论</strong>。递归类型、元组运算、模板字面量解析——把类型系统当一门函数式语言来写。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：工具类型的运行时等价</h2><a class="demo-open" href="../demos/09-ts-types.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/09-ts-types.html" title="交互 Demo：工具类型的运行时等价" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../js-ts/08-手写高频工具函数.html">← JS·TS 深入系列 08：手写高频工具函数</a>
+    <a class="next" href="../js-ts/10-类型体操方法论.html">JS·TS 深入系列 10：类型体操方法论 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

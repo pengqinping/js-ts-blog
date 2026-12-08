@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 11：迷你编译器（分词 + AST）</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .token { display: inline-block; padding: 4px 10px; margin: 3px; border-radius: 7px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; border: 1px solid transparent; }
+  .t-keyword { background: #eef2ff; color: #1d4ed8; border-color: #c7d2fe; }
+  .t-identifier { background: #e3f7ed; color: #11844a; border-color: #b7e7cf; }
+  .t-number { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+  .t-operator { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+  .t-punct { background: #f0f1f3; color: #373c42; border-color: #dcdfe6; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 11</span>
+    <h1>迷你编译器：分词 + AST</h1>
+    <p class="demo-desc">编译器的第一步是词法分析（Scanner 把字符流切成 token），第二步是语法分析（Parser 组装 AST）。改改输入代码，点「分词」和「建 AST」亲眼看这两步。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">源代码（支持：const/let 关键字、标识符、数字、+ = ; ( ) 与字符串）</div>
+    <input id="in-code" value="const x = 1 + foo;" style="width:100%;margin-top:8px;font-family:ui-monospace,Menlo,monospace">
+    <div class="row" style="margin-top:10px">
+      <button id="btn-tokenize">① 分词（Tokenizer）</button>
+      <button id="btn-parse">② 建 AST（Parser）</button>
+    </div>
+    <div id="tokens" style="margin-top:12px"></div>
+  </div>
+
+  <div class="panel">
+    <div class="label">AST（简化版：VariableDeclaration → Identifier / BinaryExpression）</div>
+    <div class="log" id="ast-log" style="margin-top:8px"><span class="dim">--</span></div>
+    <div class="tip" style="margin-top:10px">这就是文章「tsc 五阶段」里前两阶段的最小演示：Scanner 产出 token 流，Parser 消费 token 流产出 AST，后面的 Checker / Emitter 都在这棵树上干活。试试改成非法输入（如 <code>const 1 = ;</code>），看 Parser 怎么报错。</div>
+  </div>
+</div>
+
+<script>
+const inCode = document.getElementById('in-code')
+const tokensEl = document.getElementById('tokens')
+const astLog = document.getElementById('ast-log')
+const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return'])
+
+// ---------- ① 分词器 ----------
+function tokenize(src) {
+  const tokens = []
+  let i = 0
+  while (i < src.length) {
+    const ch = src[i]
+    if (/\s/.test(ch)) { i++; continue }
+    if (/[a-zA-Z_$]/.test(ch)) {
+      let word = ''
+      while (i < src.length && /[a-zA-Z0-9_$]/.test(src[i])) word += src[i++]
+      tokens.push({ type: KEYWORDS.has(word) ? 'keyword' : 'identifier', value: word })
+      continue
+    }
+    if (/[0-9]/.test(ch)) {
+      let num = ''
+      while (i < src.length && /[0-9.]/.test(src[i])) num += src[i++]
+      tokens.push({ type: 'number', value: num })
+      continue
+    }
+    if (/[+\-*/=<>!]/.test(ch)) { tokens.push({ type: 'operator', value: ch }); i++; continue }
+    if (/[();,{}]/.test(ch)) { tokens.push({ type: 'punct', value: ch }); i++; continue }
+    throw new Error(`无法识别的字符 "${ch}"（位置 ${i}）`)
+  }
+  return tokens
+}
+
+document.getElementById('btn-tokenize').onclick = () => {
+  astLog.innerHTML = '<span class="dim">--</span>'
+  try {
+    const tokens = tokenize(inCode.value)
+    tokensEl.innerHTML = tokens
+      .map((t) => `<span class="token t-${t.type}">${t.value}<br><span style="font-size:10px;opacity:.7">${t.type}</span></span>`)
+      .join('')
+  } catch (e) {
+    tokensEl.innerHTML = `<div class="hint">Scanner 报错：${e.message}</div>`
+  }
+}
+
+// ---------- ② 极简 Parser：只处理 const x = 表达式; ----------
+function parse(tokens) {
+  let pos = 0
+  const peek = () => tokens[pos]
+  const expect = (type, value) => {
+    const t = tokens[pos]
+    if (!t || t.type !== type || (value !== undefined && t.value !== value)) {
+      throw new Error(`第 ${pos} 个 token：期望 ${value ?? type}，实际是 "${t ? t.value : 'EOF'}"`)
+    }
+    pos++
+    return t
+  }
+  // 极简文法：expr := primary ('+' expr)?
+  function expr() {
+    let left = primary()
+    if (peek() && peek().type === 'operator' && peek().value === '+') {
+      expect('operator', '+')
+      const right = expr()
+      return { type: 'BinaryExpression', operator: '+', left, right }
+    }
+    return left
+  }
+  function primary() {
+    const t = peek()
+    if (t && t.type === 'number') { pos++; return { type: 'NumericLiteral', value: Number(t.value) } }
+    if (t && t.type === 'identifier') { pos++; return { type: 'Identifier', name: t.value } }
+    throw new Error(`表达式位置遇到 "${t ? t.value : 'EOF'}"`)
+  }
+
+  expect('keyword', 'const')
+  const idTok = expect('identifier')
+  expect('operator', '=')
+  const init = expr()
+  expect('punct', ';')
+  return { type: 'VariableDeclaration', kind: 'const', declarations: [{ type: 'VariableDeclarator', id: { type: 'Identifier', name: idTok.value }, init }] }
+}
+
+document.getElementById('btn-parse').onclick = () => {
+  try {
+    const tokens = tokenize(inCode.value)
+    const ast = parse(tokens)
+    astLog.innerHTML = JSON.stringify(ast, null, 2)
+  } catch (e) {
+    astLog.innerHTML = `<span class="hot">Parser 报错：${e.message}</span>`
+  }
+}
+</script>
+</body>
+</html>

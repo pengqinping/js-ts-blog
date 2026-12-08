@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="类型体操 = 编译期函数式编程：递归类型、元组运算、infer 解构、模板字面量解析，四大基本功配完整实战（DeepPartial、路由参数提取、Trim），并给出递归深度限制的解法。">
+<title>JS·TS 深入系列 10：类型体操方法论 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../js-ts/index.html">JS·TS 深入系列</a> / JS·TS 深入系列 10：类型体操方法论</div>
+  <div class="article-head">
+    <span class="badge purple">高级</span>
+    <h1>JS·TS 深入系列 10：类型体操方法论</h1>
+    <p class="digest">类型体操 = 编译期函数式编程：递归类型、元组运算、infer 解构、模板字面量解析，四大基本功配完整实战（DeepPartial、路由参数提取、Trim），并给出递归深度限制的解法。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-把类型系统当一门语言">开场：把类型系统当一门语言</a><a href="#一-基本功一-递归类型">一、基本功一：递归类型</a><a href="#二-基本功二-元组运算">二、基本功二：元组运算</a><a href="#三-基本功三-infer-的进阶用法">三、基本功三：infer 的进阶用法</a><a href="#四-基本功四-模板字面量类型">四、基本功四：模板字面量类型</a><a href="#五-递归深度的现实约束">五、递归深度的现实约束</a><a href="#六-面试高频体操题清单">六、面试高频体操题清单</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-把类型系统当一门语言">开场：把类型系统当一门语言</h2>
+<p>类型体操的本质是<strong>编译期的函数式编程</strong>：映射类型是 for 循环，条件类型是 if，infer 是解构，递归是循环——这门「语言」甚至有自己的深度限制（默认约 1000 层递归）。</p>
+<p>学好体操不需要天赋，需要的是<strong>四大基本功 + 一套套路</strong>。本篇全部给出可复制的实战代码。</p>
+<h2 id="一-基本功一-递归类型">一、基本功一：递归类型</h2>
+<p><img src="../assets/images/10-recursive.png" alt="类型体操递归推导链" loading="lazy"></p>
+<p>嵌套结构收不了尾时，让映射类型自己调用自己：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type DeepPartial&lt;T&gt; = T extends object
+  ? { [P in keyof T]?: DeepPartial&lt;T[P]&gt; }    // 每层都变成可选，且继续下钻
+  : T
+
+interface Config {
+  db: { host: string; port: number }
+  auth: { jwt: { secret: string } }
+}
+type PartialConfig = DeepPartial&lt;Config&gt;
+// { db?: { host?: string; port?: number }; auth?: { jwt?: { secret?: string } } }</code></pre></div>
+<p>推演 <code class="inline">DeepPartial&lt;{ db: { host: string } }&gt;</code> 的完整链路（面试画这张图就赢了）：</p>
+<div class="code-block"><pre><code>DeepPartial&lt;Config&gt;
+  → 条件命中 object → 进入映射
+  → P = 'db'，值为 DeepPartial&lt;{ host: string; port: number }&gt;
+      → 又命中 object → 映射
+      → P = 'host'，值为 DeepPartial&lt;string&gt; → 非 object → 返回 string
+  → 收束：{ db?: { host?: string; port?: number } }</code></pre></div>
+<p>同款变体：<code class="inline">DeepReadonly</code>（把 <code class="inline">?</code> 换成 <code class="inline">readonly</code>）、<code class="inline">DeepRequired</code>。递归的出口永远是「非 object 的原始值分支」——<strong>先想出口，再写映射</strong>。</p>
+<h2 id="二-基本功二-元组运算">二、基本功二：元组运算</h2>
+<p>元组是类型体操的「数组与计数器」：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// length 是天然的数字（字面量类型）
+type Two = [any, any]['length']           // 2
+
+// Push / Pop / Concat —— 全是展开运算符的形态
+type Push&lt;T extends any[], V&gt; = [...T, V]
+type Pop&lt;T extends any[]&gt; = T extends [...infer Rest, any] ? Rest : []
+type Concat&lt;A extends any[], B extends any[]&gt; = [...A, ...B]
+
+type T1 = Push&lt;[1, 2], 3&gt;                 // [1, 2, 3]
+type T2 = Pop&lt;[1, 2, 3]&gt;                  // [1, 2]</code></pre></div>
+<p>元组的杀手级应用：<strong>用递归模拟循环</strong>。比如「求两个字符串拼接的长度」——先把字符串转元组：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type StringToTuple&lt;S extends string&gt; =
+  S extends `${infer Head}${infer Rest}` ? [Head, ...StringToTuple&lt;Rest&gt;] : []
+
+type Length&lt;S extends string&gt; = StringToTuple&lt;S&gt;['length']
+type L = Length&lt;'hello'&gt;   // 5</code></pre></div>
+<p><code class="inline">[Head, ...Rest]</code> 的解构就是字符串的「头尾分离」——模板字面量类型（见基本功四）与元组的联手。</p>
+<h2 id="三-基本功三-infer-的进阶用法">三、基本功三：infer 的进阶用法</h2>
+<p>infer 不只在返回值位置，还能出现在<strong>任意推断位置</strong>，形成「模式匹配」：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// ① 函数参数解构
+type Params&lt;T&gt; = T extends (...args: infer P) =&gt; any ? P : never
+
+// ② Promise 链解包（递归 infer）
+type Unpacked&lt;T&gt; = T extends Promise&lt;infer U&gt;
+  ? Unpacked&lt;U&gt;                          // Promise&lt;Promise&lt;T&gt;&gt; → T
+  : T extends (infer U)[] ? U
+  : T
+
+// ③ 构造器签名匹配实例类型
+type InstanceOf&lt;T&gt; = T extends new (...args: any[]) =&gt; infer I ? I : never</code></pre></div>
+<p><strong>套路总结</strong>：遇到「提取类型中某一部分」的需求，先写出目标形状的完整「模板」（比如 <code class="inline">Promise&lt;infer U&gt;</code>），再用 infer 标记要提取的空洞——和正则捕获组一个思路。</p>
+<h2 id="四-基本功四-模板字面量类型">四、基本功四：模板字面量类型</h2>
+<p>字符串在类型层可被模式匹配与重组，这让「配置驱动的类型」成为可能：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// 实战 1：Trim —— 递归削掉空格
+type TrimLeft&lt;S extends string&gt; =
+  S extends ` ${infer Rest}` ? TrimLeft&lt;Rest&gt; : S
+type TrimRight&lt;S extends string&gt; =
+  S extends `${infer Rest} ` ? TrimRight&lt;Rest&gt; : S
+type Trim&lt;S extends string&gt; = TrimLeft&lt;TrimRight&lt;S&gt;&gt;
+
+type A = Trim&lt;'  hello  '&gt;   // 'hello'
+
+// 实战 2：路由参数提取（Next.js / vue-router 场景的思想原型）
+type RouteParams&lt;T extends string&gt; =
+  T extends `${string}:${infer Param}/${infer Rest}`
+    ? Param | RouteParams&lt;Rest&gt;              // 中段参数，继续递归
+    : T extends `${string}:${infer Param}`
+      ? Param                                // 末段参数，出口
+      : never
+
+type P = RouteParams&lt;'/user/:id/posts/:pid'&gt;   // 'id' | 'pid'
+
+// 实战 3：事件名 → 处理器名（onXxx 系列 API 的类型联动）
+type HandlerOf&lt;E extends string&gt; = `on${Capitalize&lt;E&gt;}`
+type H = HandlerOf&lt;'click'&gt;   // 'onClick'   （Capitalize 是 4.1+ 内置的字符工具类型）</code></pre></div>
+<h2 id="五-递归深度的现实约束">五、递归深度的现实约束</h2>
+<p>类型递归默认约 1000 层爆「Type instantiation is excessively deep」。三个对策：</p>
+<ol>
+<li><strong>尾部递归化</strong>：TS 4.4+ 对「尾位置的递归条件类型」做了优化，把 <code class="inline">DeepPartial</code> 的映射里递归改成条件在最后，可显著提升深度上限；</li>
+<li><strong>元组计数上限</strong>：需要大数字时用位计数法（<code class="inline">[[0,0],[0,1],[1,0],[1,1]]</code> 组合）拼出 2^n 数量级，面试知道即可；</li>
+<li><strong>工程上避免体操失控</strong>：库作者用体操保证 API 类型安全，业务代码消费它们——<strong>业务里手写超三层递归类型通常意味着设计问题</strong>。</li>
+</ol>
+<h2 id="六-面试高频体操题清单">六、面试高频体操题清单</h2>
+<div class="table-wrap"><table><thead><tr><th>题目</th><th>一句话解法</th></tr></thead><tbody><tr><td><code class="inline">DeepPartial&lt;T&gt;</code></td><td>条件收 object + 映射递归，出口是原始值</td></tr><tr><td><code class="inline">GetRequiredKeys&lt;T&gt;</code></td><td><code class="inline">-? {} extends Pick&lt;T, P&gt; ? P : never</code> 判断可选性</td></tr><tr><td><code class="inline">TupleToUnion&lt;T&gt;</code></td><td><code class="inline">T[number]</code>（索引访问自动展开成联合）</td></tr><tr><td><code class="inline">Pop&lt;T&gt;</code></td><td><code class="inline">T extends [...infer Rest, any] ? Rest : []</code></td></tr><tr><td><code class="inline">Trim&lt;S&gt;</code></td><td>模板字面量 + 递归削首尾</td></tr><tr><td><code class="inline">RouteParams&lt;S&gt;</code></td><td>模板字面量匹配 <code class="inline">:param</code>，中段递归、末段出口</td></tr><tr><td><code class="inline">DeepPromise&lt;T&gt;</code></td><td><code class="inline">T extends Promise&lt;infer V&gt; ? DeepPromise&lt;V&gt; : T</code></td></tr><tr><td><code class="inline">UnionToIntersection&lt;U&gt;</code></td><td><code class="inline">((arg: U) =&gt; any) extends (arg: infer I) =&gt; any ? I : never</code>（逆变位收集）</td></tr></tbody></table></div>
+<p>最后一条 <code class="inline">UnionToIntersection</code> 值得多看一眼：联合类型放在函数<strong>参数的逆变位置</strong>会被 TS 收集成交叉类型——「逆变」是 TS 类型系统里最深刻的一条规则，讲出来就是加分项。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>体操四基本功：递归映射、元组运算、infer 模式匹配、模板字面量解析；</li>
+<li>递归先想出口（原始值分支），映射先想键集（keyof 还是显式列表）；</li>
+<li>字符串也是数据：<code class="inline">StringToTuple</code> + 递归能解析任意 DSL 字面量；</li>
+<li>工程原则：库层做体操，业务层消费；业务手写深递归类型通常是设计坏了。</li>
+</ul>
+<p>下一篇：<strong>TS 编译器架构</strong>。tsc 的五阶段管线、AST 长什么样、babel/esbuild 为什么不做类型检查——理解工具链，才能理解「类型检查离线、转译在线」的工程现实。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：递归类型 → 深度冻结</h2><a class="demo-open" href="../demos/10-type-gym.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/10-type-gym.html" title="交互 Demo：递归类型 → 深度冻结" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../js-ts/09-TS类型系统与工具类型源码.html">← JS·TS 深入系列 09：TS 类型系统与工具类型源码</a>
+    <a class="next" href="../js-ts/11-TS编译器架构.html">JS·TS 深入系列 11：TS 编译器架构 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

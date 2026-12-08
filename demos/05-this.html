@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 05：this 绑定规则判定</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 05</span>
+    <h1>this 绑定规则判定</h1>
+    <p class="demo-desc">同一个 say 函数，用五种方式调用，this 完全不同。点按钮看真实结果——严格模式在 demo 里未开启，非严格下独立调用会落到 window。</p>
+  </div>
+
+  <div class="panel">
+    <div class="value-box">function say() { return this.name ?? '(无 name 属性)' }<br>const user = { name: 'qc', say }  // 隐式绑定的"宿主"<br>const bound = say.bind(user)<br>const arrow = () =&gt; this?.name ?? '(箭头函数捕获外层 this)'</div>
+    <div class="row" style="margin-top:12px">
+      <button data-m="plain">say() 直接调用</button>
+      <button data-m="implicit">user.say() 隐式绑定</button>
+      <button data-m="call">say.call(other) 显式绑定</button>
+      <button data-m="bound">bound() bind 绑定</button>
+      <button data-m="new">new say() new 绑定</button>
+      <button data-m="arrow">arrow() 箭头函数</button>
+    </div>
+    <div class="spread" style="margin-top:14px">
+      <div><div class="label">this 指向谁</div><div class="value-box" id="this-who">?</div></div>
+      <div><div class="label">this.name 的值</div><div class="value-box" id="this-name">?</div></div>
+    </div>
+    <div class="tip" style="margin-top:12px">优先级口诀（文章第五节）：new &gt; 显式（call/bind）&gt; 隐式（谁调用指向谁）&gt; 默认（window）；箭头函数不吃这套规则，它捕获定义处的外层 this。</div>
+  </div>
+</div>
+
+<script>
+function say() { return this.name ?? '(无 name 属性)' }
+const user = { name: 'qc', say }
+const other = { name: 'other-user' }
+const bound = say.bind(user)
+const arrow = () => this?.name ?? '(箭头函数捕获外层 this —— demo 的外层是 window，无 name)'
+
+const whoEl = document.getElementById('this-who')
+const nameEl = document.getElementById('this-name')
+
+const RUNS = {
+  plain() {
+    const r = say()
+    return { who: 'window（默认绑定）', name: r }
+  },
+  implicit() {
+    const r = user.say()
+    return { who: 'user（点号前面是谁就指向谁）', name: r }
+  },
+  call() {
+    const r = say.call(other)
+    return { who: 'other（call 第一个参数）', name: r }
+  },
+  bound() {
+    const r = bound()
+    return { who: 'user（被 bind 永久锁定）', name: r }
+  },
+  new() {
+    const inst = new say() // this 指向新实例
+    return { who: '新创建的实例对象', name: `this.name = ${JSON.stringify(inst.name)}（新实例上没有 name）` }
+  },
+  arrow() {
+    const r = arrow()
+    return { who: '定义处的外层 this（这里即 window）', name: r }
+  },
+}
+
+document.querySelectorAll('button[data-m]').forEach((b) => {
+  b.onclick = () => {
+    const { who, name } = RUNS[b.dataset.m]()
+    whoEl.textContent = who
+    nameEl.textContent = String(name)
+  }
+})
+</script>
+</body>
+</html>

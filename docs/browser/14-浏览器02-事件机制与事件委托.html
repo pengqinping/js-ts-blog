@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="点击事件到底怎么传播？拆解捕获→目标→冒泡三阶段、addEventListener 的 capture/passive/once 选项、stopPropagation 与 stopImmediatePropagation 的差异，手写一个通用事件委托函数，附自定义事件与 passive 优化原理。">
+<title>浏览器深入系列 02：事件机制与事件委托 · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../browser/index.html">浏览器深入系列</a> / 浏览器深入系列 02：事件机制与事件委托</div>
+  <div class="article-head">
+    <span class="badge green">基础</span>
+    <h1>浏览器深入系列 02：事件机制与事件委托</h1>
+    <p class="digest">点击事件到底怎么传播？拆解捕获→目标→冒泡三阶段、addEventListener 的 capture/passive/once 选项、stopPropagation 与 stopImmediatePropagation 的差异，手写一个通用事件委托函数，附自定义事件与 passive 优化原理。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-一道点击顺序题">开场：一道点击顺序题</a><a href="#一-事件流-点击不是命中-是一次树上旅行">一、事件流：点击不是命中，是一次树上旅行</a><a href="#二-addeventlistener-的三个关键选项">二、addEventListener 的三个关键选项</a><a href="#三-preventdefault-stoppropagation-stopimmediatepropagation">三、preventDefault / stopPropagation / stopImmediatePropagation</a><a href="#四-手写-通用事件委托">四、手写：通用事件委托</a><a href="#五-自定义事件-eventtarget-不只是-dom">五、自定义事件：EventTarget 不只是 DOM</a><a href="#六-面试高频">六、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-一道点击顺序题">开场：一道点击顺序题</h2>
+<div class="code-block"><div class="code-lang">html</div><pre><code class="language-xml">&lt;div id="outer"&gt;
+  &lt;div id="inner"&gt;
+    &lt;button id="btn"&gt;点我&lt;/button&gt;
+  &lt;/div&gt;
+&lt;/div&gt;</code></pre></div>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">outer.addEventListener('click', () =&gt; console.log('outer 冒泡'))
+outer.addEventListener('click', () =&gt; console.log('outer 捕获'), true)
+inner.addEventListener('click', () =&gt; console.log('inner 冒泡'))
+btn.addEventListener('click', () =&gt; console.log('btn 捕获'), true)
+btn.addEventListener('click', () =&gt; console.log('btn 冒泡'))
+
+// 点击按钮，输出顺序是？</code></pre></div>
+<p>答案：<code class="inline">outer 捕获 → btn 捕获 → btn 冒泡 → inner 冒泡 → outer 冒泡</code>。</p>
+<p>注意两个反直觉的点：<code class="inline">btn</code> 上的两个监听器，<strong>先声明的是捕获、后声明的是冒泡，但输出顺序不是声明顺序</strong>；<code class="inline">inner</code> 的冒泡监听器排在了 <code class="inline">btn</code> 两个监听器<strong>之后</strong>。要解释这个顺序，必须先建立「事件流」模型。</p>
+<h2 id="一-事件流-点击不是命中-是一次树上旅行">一、事件流：点击不是命中，是一次树上旅行</h2>
+<p><img src="../assets/images/14-flow.svg" alt="事件流三阶段" loading="lazy"></p>
+<p>DOM 标准规定，一次事件的传播分三个阶段：</p>
+<ol>
+<li><strong>捕获阶段</strong>：从 <code class="inline">window</code> 沿 DOM 树<strong>向下</strong>传播到目标元素；</li>
+<li><strong>目标阶段</strong>：到达目标元素（<code class="inline">event.target</code>），该元素上按注册顺序执行；</li>
+<li><strong>冒泡阶段</strong>：从目标元素<strong>向上</strong>传播回 <code class="inline">window</code>。</li>
+</ol>
+<p><code class="inline">addEventListener(type, fn, useCapture)</code> 的第三个参数，决定你的监听器挂在<strong>哪一段旅程</strong>上。现代写法传配置对象：<code class="inline">addEventListener('click', fn, { capture: true })</code>。</p>
+<p>用这个模型重放开场题：</p>
+<ul>
+<li>捕获阶段从上往下走：<code class="inline">outer(捕获)</code> → <code class="inline">inner(无捕获监听)</code> → <code class="inline">btn(捕获)</code>，输出前两条；</li>
+<li>目标阶段：<code class="inline">btn</code> 自身的监听按注册顺序执行——但注意，目标阶段不区分捕获冒泡，<strong>注册顺序说了算</strong>。所以先注册的「btn 捕获」先输出；</li>
+<li>冒泡阶段从下往上：<code class="inline">btn(冒泡)</code> → <code class="inline">inner(冒泡)</code> → <code class="inline">outer(冒泡)</code>，输出后三条。</li>
+</ul>
+<p>目标阶段的监听器在 DOM 规范里属于 target 阶段，捕获标记此时无效，执行顺序 = 注册顺序。这就是为什么开场题不是按「捕获全部先行」简单排序的。</p>
+<h2 id="二-addeventlistener-的三个关键选项">二、addEventListener 的三个关键选项</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">el.addEventListener('scroll', onScroll, {
+  capture: false,  // 是否捕获阶段触发
+  once: true,      // 触发一次后自动移除（等价 then 手动 removeEventListener）
+  passive: true,   // 承诺不调用 preventDefault，浏览器可放心立即滚动
+  signal: ac.signal, // 传 AbortSignal，ac.abort() 批量移除
+})</code></pre></div>
+<p>三个高频考点：</p>
+<ol>
+<li><strong><code class="inline">passive</code> 解决滚动卡顿</strong>。浏览器无法预知你的 <code class="inline">touchmove</code>/<code class="inline">scroll</code> 监听器会不会 <code class="inline">preventDefault()</code>，只能等监听器执行完才决定「能不能开始滚动」。<code class="inline">passive: true</code> 是你的承诺：「我不会阻止默认行为」，浏览器收到后<strong>先滚动、再执行回调</strong>。Chrome 对 <code class="inline">window</code> 上的 <code class="inline">touchstart/touchmove</code> 默认就是 passive 的。</li>
+<li><strong><code class="inline">once</code> 只能靠 <code class="inline">removeEventListener</code> 手动移除</strong>。注意匿名函数没法移除，移除必须持有<strong>同一个函数引用</strong>。</li>
+<li><strong><code class="inline">AbortController</code> 是批量清理的新姿势</strong>，组件卸载时 <code class="inline">ac.abort()</code> 一次移除所有监听器：</li>
+</ol>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const ac = new AbortController()
+window.addEventListener('resize', onResize, { signal: ac.signal })
+el.addEventListener('click', onClick, { signal: ac.signal })
+// 组件卸载
+ac.abort() // 两个监听器同时移除</code></pre></div>
+<h2 id="三-preventdefault-stoppropagation-stopimmediatepropagation">三、preventDefault / stopPropagation / stopImmediatePropagation</h2>
+<p>三个「阻止」经常被混为一谈，它们管的事完全不同：</p>
+<div class="table-wrap"><table><thead><tr><th>API</th><th>阻止什么</th><th>不阻止什么</th></tr></thead><tbody><tr><td><code class="inline">event.preventDefault()</code></td><td>浏览器默认行为（a 跳转、表单提交、右键菜单）</td><td>事件继续传播，其他监听器照常执行</td></tr><tr><td><code class="inline">event.stopPropagation()</code></td><td>事件继续向上（或捕获向下）传播</td><td>默认行为照常发生，同元素后续监听器照常执行</td></tr><tr><td><code class="inline">event.stopImmediatePropagation()</code></td><td>传播 <strong>+ 同元素上排在其后的其他监听器</strong></td><td>默认行为</td></tr></tbody></table></div>
+<p>最经典的翻车：阻止表单提交要用 <code class="inline">preventDefault()</code>，很多人写了 <code class="inline">stopPropagation()</code> 然后发现页面还是刷新了——传播和默认行为是两套独立的机制。</p>
+<h2 id="四-手写-通用事件委托">四、手写：通用事件委托</h2>
+<p><strong>为什么要委托</strong>：给 1000 个 <code class="inline">li</code> 各绑一个监听器，就要维护 1000 个监听器和对应的闭包；事件本来就冒泡到容器，<strong>在容器上绑一个监听器处理所有子项</strong>，内存与注册成本都是 O(1)，而且后插入的子元素自动生效。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function delegate(container, selector, type, handler) {
+  container.addEventListener(type, (event) =&gt; {
+    // 从 target 沿冒泡路径向上找，直到命中 selector 或离开 container
+    let node = event.target
+    while (node &amp;&amp; node !== container) {
+      if (node.matches(selector)) {
+        handler.call(node, event)
+        return
+      }
+      node = node.parentElement
+    }
+  })
+}
+
+delegate(document.getElementById('list'), 'li.item', 'click', function (event) {
+  console.log('点击了', this.textContent) // this 指向命中的 li
+  console.log('真实目标是', event.target) // 可能是 li 里的 span
+})</code></pre></div>
+<p>三个实现要点：</p>
+<ol>
+<li><strong>向上查找用 <code class="inline">node.matches(selector)</code></strong> 逐级试探，从 <code class="inline">event.target</code> 出发直到 <code class="inline">container</code> 为止——这样能正确处理「目标元素深处还有 span」的情况；</li>
+<li><strong><code class="inline">handler.call(node, event)</code></strong> 把 <code class="inline">this</code> 绑定到命中的元素，与直接绑定的行为保持一致；</li>
+<li><strong><code class="inline">event.target</code> 与 <code class="inline">currentTarget</code> 的区别</strong>：<code class="inline">target</code> 是事件起源的元素（点击的那个 span），<code class="inline">currentTarget</code> 是当前正在执行监听器的元素（绑定监听器的容器）。委托里判断逻辑用 <code class="inline">target</code>，绑定关系永远看 <code class="inline">currentTarget</code>。</li>
+</ol>
+<p>配套一个常见需求——委托下拿到「点击的是第几项」：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">list.addEventListener('click', (event) =&gt; {
+  const li = event.target.closest('li') // 从 target 向上找最近的 li
+  if (!li) return
+  const index = [...list.children].indexOf(li)
+  console.log(index)
+})</code></pre></div>
+<p><code class="inline">closest()</code> 是「向上查找」的标准实现，比手写 <code class="inline">while</code> 循环更可读，实际业务代码优先用它。</p>
+<h2 id="五-自定义事件-eventtarget-不只是-dom">五、自定义事件：EventTarget 不只是 DOM</h2>
+<p>现代 DOM 里<strong>所有节点都实现了 <code class="inline">EventTarget</code> 接口</strong>，甚至 <code class="inline">window</code>、<code class="inline">document</code> 和裸的 <code class="inline">new EventTarget()</code> 也能收发事件：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const bus = new EventTarget()
+
+// 模块 A：发布
+bus.dispatchEvent(new CustomEvent('user:login', {
+  detail: { id: 42, name: 'qc' }, // detail 是自定义事件携带数据的唯一合法通道
+}))
+
+// 模块 B：订阅
+bus.addEventListener('user:login', (e) =&gt; {
+  console.log(e.detail.name) // 'qc'
+})</code></pre></div>
+<p>要点：</p>
+<ol>
+<li>自定义事件传数据必须走 <code class="inline">detail</code> 字段（<code class="inline">new CustomEvent</code>），直接塞到 <code class="inline">new Event</code> 上是不行的；</li>
+<li><code class="inline">dispatchEvent</code> 是<strong>同步</strong>的：<code class="inline">dispatch</code> 调用返回前，所有监听器已执行完毕（这与浏览器 UI 事件的异步触发不同）；</li>
+<li>这个「最小事件总线」只有约 10 行，等于一个零依赖的 EventEmitter——第 08 篇手写的 EventEmitter 在浏览器里可以按需退化成它。</li>
+</ol>
+<h2 id="六-面试高频">六、面试高频</h2>
+<div class="table-wrap"><table><thead><tr><th>题目</th><th>一句话答法</th></tr></thead><tbody><tr><td>事件流三阶段</td><td>捕获（window 向下）→ 目标 → 冒泡（向上回 window）；目标阶段按注册顺序执行，捕获标记无效</td></tr><tr><td><code class="inline">stopPropagation</code> 与 <code class="inline">stopImmediatePropagation</code></td><td>前者只停传播，后者还拦截同元素后续监听器</td></tr><tr><td><code class="inline">preventDefault</code> 管什么</td><td>只阻止默认行为（跳转/提交/滚动），不阻止传播</td></tr><tr><td>什么是事件委托、为什么省内存</td><td>挂在容器上借冒泡处理子元素；监听器数量 O(1)，动态子元素免重新绑定</td></tr><tr><td><code class="inline">target</code> 与 <code class="inline">currentTarget</code></td><td>target 是事件起源元素，currentTarget 是当前执行监听器的元素</td></tr><tr><td>passive 监听器为什么能提升滚动性能</td><td>浏览器无需等监听器执行完即可开始滚动，避免了滚动被 JS 阻塞</td></tr><tr><td><code class="inline">once</code> 选项怎么手动模拟</td><td>包一层，执行后 <code class="inline">removeEventListener</code> 传同一个函数引用</td></tr></tbody></table></div>
+<h2 id="小结">小结</h2>
+<ol>
+<li>事件是一次沿 DOM 树的三阶段旅行：捕获向下、目标、冒泡向上；目标阶段注册顺序说了算；</li>
+<li>三个「阻止」各管一摊：默认行为、传播、同元素后续监听器，别再张冠李戴；</li>
+<li>事件委托的本质是「在容器上消费子元素的事件」，<code class="inline">matches</code>/<code class="inline">closest</code> + 冒泡路径是标准实现；</li>
+<li>所有 DOM 节点都是 <code class="inline">EventTarget</code>，<code class="inline">CustomEvent.detail</code> 是自带的事件总线，够用就不要引库。</li>
+</ol>
+<p>下一篇解决一个日常问题：数据往哪放。Cookie、localStorage、sessionStorage、IndexedDB 各自的容量、生命周期、读写同步还是异步，一次说清。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：事件流可视化与事件委托</h2><a class="demo-open" href="../demos/14-events.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/14-events.html" title="交互 Demo：事件流可视化与事件委托" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../browser/13-浏览器01-DOM树与节点操作.html">← 浏览器深入系列 01：DOM 树与节点操作</a>
+    <a class="next" href="../browser/15-浏览器03-浏览器存储全景.html">浏览器深入系列 03：浏览器存储全景 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

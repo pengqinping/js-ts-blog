@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 03：闭包输出题与闭包计数器</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">JS·TS 系列 · Demo 03</span>
+    <h1>闭包输出题与闭包计数器</h1>
+    <p class="demo-desc">左：经典 var vs let 的 for 循环定时器输出题（先猜再跑）；右：一个「私有变量」计数器——外部代码永远摸不到 count，只能通过闭包暴露的两个函数操作它。</p>
+  </div>
+
+  <div class="panel">
+    <div class="value-box">for (var i = 0; i &lt; 3; i++) {<br>&nbsp;&nbsp;setTimeout(() =&gt; console.log(i), 0);<br>}<br>// 用 var 输出什么？换成 let 呢？</div>
+    <div class="row" style="margin-top:10px">
+      <button class="ghost" id="btn-var">跑 var 版</button>
+      <button id="btn-let">跑 let 版</button>
+    </div>
+    <div class="log" id="loop-log" style="margin-top:10px"><span class="dim">--</span></div>
+    <div class="hint" style="margin-top:10px">var：三个回调共享同一个 i，循环跑完它已经是 3；let：每轮迭代创建一个新的块级绑定，三个回调各拿各的。</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">闭包计数器：createCounter() 里没有对外暴露的变量</div>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-inc">increment()</button>
+      <button id="btn-dec">decrement()</button>
+      <button class="ghost" id="btn-peek">尝试外部读取 count</button>
+    </div>
+    <div class="spread" style="margin-top:12px">
+      <div><div class="label">闭包内部 count</div><div class="big-num" id="count">0</div></div>
+      <div><div class="label">外部能看到的值</div><div class="value-box" id="peek">?</div></div>
+    </div>
+    <div class="tip" style="margin-top:10px">「外部读取」按钮专门证明：count 被闭包环境捕获，除了通过暴露的函数，谁也改不了、读不到——这就是「私有变量」的原理。</div>
+  </div>
+</div>
+
+<script>
+// ---------- 输出题 ----------
+const loopLog = document.getElementById('loop-log')
+function runLoop(kind) {
+  loopLog.innerHTML = ''
+  const out = []
+  const print = (v, note) => {
+    out.push(v)
+    loopLog.innerHTML = out.map((o) => `<div>输出：${o}${o.note ? '' : ''}</div>`).join('')
+  }
+  if (kind === 'var') {
+    for (var i = 0; i < 3; i++) {
+      setTimeout(() => print(i), 0)
+    }
+  } else {
+    for (let j = 0; j < 3; j++) {
+      setTimeout(() => print(j), 0)
+    }
+  }
+  setTimeout(() => {
+    loopLog.insertAdjacentHTML('beforeend',
+      kind === 'var'
+        ? '<div><span class="hot">全是 3！</span>var 没有块作用域，三个回调共享同一个 i，跑完已是 3。</div>'
+        : '<div><span class="hot">0 1 2。</span>let 每轮新建一个块级绑定，三个闭包各捕获各的。</div>')
+  }, 60)
+}
+document.getElementById('btn-var').onclick = () => runLoop('var')
+document.getElementById('btn-let').onclick = () => runLoop('let')
+
+// ---------- 闭包计数器 ----------
+function createCounter() {
+  let count = 0 // 被下面两个函数捕获，外部不可见
+  return {
+    increment() { return ++count },
+    decrement() { return --count },
+  }
+}
+const counter = createCounter()
+const countEl = document.getElementById('count')
+document.getElementById('btn-inc').onclick = () => { countEl.textContent = counter.increment() }
+document.getElementById('btn-dec').onclick = () => { countEl.textContent = counter.decrement() }
+document.getElementById('btn-peek').onclick = () => {
+  document.getElementById('peek').textContent = `typeof counter.count → ${typeof counter.count}（外部拿不到）`
+}
+</script>
+</body>
+</html>

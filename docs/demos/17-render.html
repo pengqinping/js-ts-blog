@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 17：top 动画 vs transform 动画，外加布局抖动实测</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .anim-stage { position: relative; height: 120px; background: #f7f8fa; border-radius: 8px; overflow: hidden; }
+  .anim-box { position: absolute; left: 10px; top: 35px; width: 46px; height: 46px; border-radius: 8px; background: #4a90ff; }
+  .anim-box.b { background: #42b883; left: auto; right: 10px; }
+  .anim-box.walking { /* 动画由 JS 逐帧驱动 */ }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">浏览器系列 · Demo 17</span>
+    <h1>top 动画 vs transform，外加布局抖动实测</h1>
+    <p class="demo-desc">两个方块跑 3 秒：蓝方块每帧改 top（触发布局），绿方块改 transform（只走合成）。结束对比各自的掉帧数；下面再实测「读写交替」造成的强制同步布局。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="margin-bottom:10px">
+      <button id="btn-anim">▶ 跑 3 秒动画</button>
+      <span class="badge" id="anim-status">待运行</span>
+    </div>
+    <div class="anim-stage"><div class="anim-box" id="box-top"></div><div class="anim-box b" id="box-transform"></div></div>
+    <div class="row" style="margin-top:12px">
+      <div><span class="label">蓝方块（改 top，布局）</span> <div class="value-box" id="fps-top">FPS --</div></div>
+      <div><span class="label">绿方块（改 transform，合成）</span> <div class="value-box" id="fps-transform">FPS --</div></div>
+    </div>
+    <div class="tip" style="margin-top:10px">FPS 用 rAF 逐帧统计各自的渲染间隔。差距大小取决于设备——但用 DevTools Performance 面板录制，能明确看到蓝方块路径多出紫色 Layout 条。</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">布局抖动（Layout Thrashing）实测：100 个节点的读写循环</div>
+    <div class="row" style="margin-top:8px">
+      <button class="ghost" id="btn-thrash">❌ 读写交替（每轮强制布局）</button>
+      <button id="btn-batch">✅ 读写分离（只布局一次）</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div><span class="label">读写交替耗时</span> <div class="value-box" id="ms-thrash">--</div></div>
+      <div><span class="label">读写分离耗时</span> <div class="value-box" id="ms-batch">--</div></div>
+    </div>
+    <div class="hint" style="margin-top:10px">原理：读 offsetTop 时若布局已失效，浏览器必须立刻重算。读写交替 = 每轮都强制同步布局；先读完再统一写 = 布局只算一次。</div>
+  </div>
+</div>
+
+<script>
+// ---------- 动画 FPS 对比 ----------
+const boxTop = document.getElementById('box-top')
+const boxTransform = document.getElementById('box-transform')
+
+function measureFps(move) {
+  return new Promise((resolve) => {
+    const DURATION = 3000
+    const t0 = performance.now()
+    let frames = 0, last = t0, gaps = 0
+    function tick(now) {
+      move(now - t0)
+      frames++
+      if (now - last > 19) gaps++   // 帧间隔明显超过 60fps 阈值 → 记一次"慢帧"
+      last = now
+      if (now - t0 < DURATION) requestAnimationFrame(tick)
+      else resolve({ frames, gaps })
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+document.getElementById('btn-anim').onclick = async () => {
+  const status = document.getElementById('anim-status')
+  status.textContent = '运行中…'
+
+  // 蓝方块：每帧改 top（布局属性）
+  const topTask = measureFps((t) => {
+    const x = 10 + (t / 3000) * (boxTop.parentElement.clientWidth - 70)
+    boxTop.style.left = x + 'px'      // 会触发 reflow 的写法
+  })
+  // 绿方块：每帧改 transform（合成属性）
+  const transformTask = measureFps((t) => {
+    const x = (t / 3000) * (boxTransform.parentElement.clientWidth - 70)
+    boxTransform.style.transform = `translateX(${x}px)` // 只走合成的写法
+  })
+  const [a, b] = await Promise.all([topTask, transformTask])
+  document.getElementById('fps-top').textContent = `FPS ${Math.round(a.frames / 3)}（慢帧 ${a.gaps}）`
+  document.getElementById('fps-transform').textContent = `FPS ${Math.round(b.frames / 3)}（慢帧 ${b.gaps}）`
+  status.textContent = '完成 ✅'
+  boxTop.style.left = '10px'
+  boxTransform.style.transform = 'translateX(0)'
+}
+
+// ---------- 布局抖动实测 ----------
+function makeNodes(n) {
+  const box = document.createElement('div')
+  box.style.cssText = 'position:absolute;top:-9999px;opacity:0'
+  const nodes = []
+  for (let i = 0; i < n; i++) {
+    const d = document.createElement('div')
+    d.style.height = (20 + (i % 5)) + 'px'
+    box.appendChild(d)
+    nodes.push(d)
+  }
+  document.body.appendChild(box)
+  return { box, nodes }
+}
+
+document.getElementById('btn-thrash').onclick = () => {
+  const { box, nodes } = makeNodes(100)
+  const t0 = performance.now()
+  nodes.forEach((el) => {
+    const h = el.offsetHeight            // 读 → 强制布局
+    el.style.height = h + 1 + 'px'       // 写 → 布局失效
+  })
+  const ms = (performance.now() - t0).toFixed(1)
+  document.getElementById('ms-thrash').textContent = ms + ' ms'
+  box.remove()
+}
+
+document.getElementById('btn-batch').onclick = () => {
+  const { box, nodes } = makeNodes(100)
+  const t0 = performance.now()
+  const heights = nodes.map((el) => el.offsetHeight) // 只读
+  nodes.forEach((el, i) => (el.style.height = heights[i] + 1 + 'px')) // 只写
+  const ms = (performance.now() - t0).toFixed(1)
+  document.getElementById('ms-batch').textContent = ms + ' ms'
+  box.remove()
+}
+</script>
+</body>
+</html>

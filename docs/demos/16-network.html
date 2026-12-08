@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 16：并发请求调度器模拟器</title>
+<link rel="stylesheet" href="assets/demo.css">
+<style>
+  .task-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid #f0f1f3; font-size: 13px; }
+  .task-row .bar { flex: 1; }
+  .task-row.done .label { color: #11844a; }
+  .gauge { width: 120px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">浏览器系列 · Demo 16</span>
+    <h1>并发请求调度器模拟器</h1>
+    <p class="demo-desc">8 个「网络请求」（随机 400~1200ms 的 setTimeout 模拟），限制最大并发数。点「开始」观察进度条：同时亮起的不超过 limit 条，一个完成立刻补位——这就是「K 个工人领队列」模型。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <span class="label">最大并发数</span>
+      <input type="range" id="in-limit" min="1" max="4" value="2">
+      <span class="big-num" id="limit-val" style="font-size:26px">2</span>
+      <button id="btn-run">开始调度</button>
+      <span class="badge" id="status">空闲</span>
+    </div>
+    <div class="spread" style="margin-top:14px">
+      <div><div class="label">当前在途请求</div><div class="value-box gauge" id="inflight">0</div></div>
+      <div><div class="label">已完成 / 总数</div><div class="value-box gauge" id="done-count">0 / 8</div></div>
+      <div><div class="label">总耗时</div><div class="value-box gauge" id="total-ms">--</div></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">任务列表（结果按下标回填，顺序与任务顺序一致——文章的隐形考点）</div>
+    <div id="tasks" style="margin-top:8px"></div>
+  </div>
+
+  <div class="panel">
+    <div class="label">调度 log</div>
+    <div class="log" id="run-log" style="margin-top:8px"><span class="dim">调整并发数后点「开始调度」…</span></div>
+  </div>
+</div>
+
+<script>
+const tasksEl = document.getElementById('tasks')
+const runLog = document.getElementById('run-log')
+const inflightEl = document.getElementById('inflight')
+const doneEl = document.getElementById('done-count')
+const totalMsEl = document.getElementById('total-ms')
+const statusEl = document.getElementById('status')
+const inLimit = document.getElementById('in-limit')
+const limitVal = document.getElementById('limit-val')
+const N = 8
+
+inLimit.oninput = () => { limitVal.textContent = inLimit.value }
+
+function logLine(html, cls) {
+  if (runLog.firstElementChild && runLog.firstElementChild.classList.contains('dim')) runLog.innerHTML = ''
+  const d = document.createElement('div')
+  if (cls) d.className = cls
+  d.innerHTML = html
+  runLog.appendChild(d)
+  runLog.scrollTop = runLog.scrollHeight
+}
+
+function renderTasks() {
+  tasksEl.innerHTML = ''
+  for (let i = 0; i < N; i++) {
+    const row = document.createElement('div')
+    row.className = 'task-row'
+    row.innerHTML = `
+      <span style="width:70px" class="label">请求 #${i}</span>
+      <div class="bar"><i style="width:0%"></i></div>
+      <span class="label" style="width:110px;text-align:right">等待中</span>`
+    tasksEl.appendChild(row)
+  }
+}
+renderTasks()
+
+function fakeFetch(i) {
+  return new Promise((resolve) => {
+    const ms = 400 + Math.round(Math.random() * 800)
+    const row = tasksEl.children[i]
+    row.querySelector('span:last-child').textContent = `耗时 ${ms}ms`
+    // 进度条动画：用 rAF 按真实耗时推进
+    const t0 = performance.now()
+    ;(function tick() {
+      const p = Math.min(100, ((performance.now() - t0) / ms) * 100)
+      row.querySelector('.bar > i').style.width = p + '%'
+      if (p < 100) requestAnimationFrame(tick)
+    })()
+    setTimeout(() => resolve({ i, ms }), ms)
+  })
+}
+
+document.getElementById('btn-run').onclick = async () => {
+  const limit = Number(inLimit.value)
+  renderTasks()
+  runLog.innerHTML = ''
+  let inflight = 0, done = 0
+  const t0 = performance.now()
+
+  const setInflight = (n) => {
+    inflight = n
+    inflightEl.textContent = n
+  }
+
+  statusEl.textContent = `运行中（limit=${limit}）`
+  logLine(`启动：8 个任务，最大并发 ${limit}（K 个工人领队列模型）`)
+
+  // 文章第四节手写的 worker 版并发控制
+  const queue = Array.from({ length: N }, (_, i) => i)
+  const results = []
+  async function worker() {
+    while (queue.length) {
+      const i = queue.shift()
+      setInflight(inflight + 1)
+      logLine(`→ 开始 #${i}（在途 ${inflight}）`)
+      const r = await fakeFetch(i)
+      setInflight(inflight - 1)
+      results[r.i] = r          // 按下标回填，保证结果顺序
+      done++
+      doneEl.textContent = `${done} / ${N}`
+      tasksEl.children[i].classList.add('done')
+      tasksEl.children[i].querySelector('span:last-child').textContent = '✅ 完成'
+      logLine(`← 完成 #${i}（在途 ${inflight}）`)
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, () => worker()))
+
+  const total = (performance.now() - t0).toFixed(0)
+  totalMsEl.textContent = total + ' ms'
+  statusEl.textContent = '全部完成'
+  logLine(`<span class="hot">总耗时 ${total} ms。结果顺序：${results.map((r) => '#' + r.i).join(' ')} —— 与任务顺序一致，不是完成顺序</span>`)
+}
+</script>
+</body>
+</html>

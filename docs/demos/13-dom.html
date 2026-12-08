@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 13：批量插入节点的三种方式</title>
+<link rel="stylesheet" href="assets/demo.css">
+</head>
+<body>
+<div id="app" class="demo-wrap">
+  <div class="demo-head">
+    <span class="demo-tag">浏览器系列 · Demo 13</span>
+    <h1>批量插入节点的三种方式</h1>
+    <p class="demo-desc">点按钮分别用「逐个 appendChild」「DocumentFragment」「innerHTML」插入 5000 个节点，对比耗时——对应文章第四节：改 DOM 的成本在布局失效次数。</p>
+  </div>
+
+  <div class="panel">
+    <div class="label">插入 5000 个 li，选择方式：</div>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-loop">① 逐个 appendChild</button>
+      <button id="btn-frag">② DocumentFragment</button>
+      <button id="btn-html">③ innerHTML 一次替换</button>
+      <button class="ghost" id="btn-clear">清空列表</button>
+    </div>
+    <div class="spread" style="margin-top:12px">
+      <div>
+        <div class="label">本次耗时</div>
+        <div class="big-num" id="ms">--</div>
+      </div>
+      <div style="text-align:right">
+        <div class="label">当前列表节点数</div>
+        <div class="value-box" id="count">0</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">耗时记录（log）</div>
+    <div class="log" id="log" style="margin-top:8px"><span class="dim">等待操作…</span></div>
+    <div class="tip" style="margin-top:10px">
+      注意结论而非绝对数值：方式① 每次挂载都可能让布局失效；② 攒在内存里的游离节点上，最后只挂载一次；③ 浏览器批量解析，通常最快。多试几次，差距会稳定下来。
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">列表预览（只渲染前 8 个）</div>
+    <ul class="list" id="list" style="margin-top:8px"></ul>
+  </div>
+</div>
+
+<script>
+const list = document.getElementById('list')
+const msEl = document.getElementById('ms')
+const countEl = document.getElementById('count')
+const log = document.getElementById('log')
+const N = 5000
+
+function time(fn) {
+  const t0 = performance.now()
+  fn()
+  const cost = (performance.now() - t0).toFixed(1)
+  msEl.textContent = cost + ' ms'
+  logLine(`耗时 <span class="hot">${cost} ms</span>（5000 个节点）`)
+  updateCount()
+}
+
+function logLine(html) {
+  if (log.firstElementChild && log.firstElementChild.classList.contains('dim')) log.innerHTML = ''
+  const line = document.createElement('div')
+  line.innerHTML = html
+  log.appendChild(line)
+  log.scrollTop = log.scrollHeight
+}
+
+function updateCount() { countEl.textContent = list.children.length }
+
+document.getElementById('btn-loop').onclick = () => {
+  logLine('① 逐个 appendChild…')
+  time(() => {
+    for (let i = 0; i < N; i++) {
+      const li = document.createElement('li')
+      li.textContent = 'item ' + i
+      list.appendChild(li)  // 每次都在真实 DOM 上挂载
+    }
+  })
+}
+
+document.getElementById('btn-frag').onclick = () => {
+  logLine('② DocumentFragment 攒批…')
+  time(() => {
+    const frag = document.createDocumentFragment()
+    for (let i = 0; i < N; i++) {
+      const li = document.createElement('li')
+      li.textContent = 'item ' + i
+      frag.appendChild(li)  // 游离节点，不碰真实 DOM
+    }
+    list.appendChild(frag)  // 只挂载一次
+  })
+}
+
+document.getElementById('btn-html').onclick = () => {
+  logLine('③ innerHTML 一次替换…')
+  time(() => {
+    list.innerHTML = Array.from({ length: N }, (_, i) => `<li>item ${i}</li>`).join('')
+  })
+}
+
+document.getElementById('btn-clear').onclick = () => {
+  list.innerHTML = ''
+  updateCount()
+  logLine('<span class="dim">已清空列表</span>')
+}
+</script>
+</body>
+</html>

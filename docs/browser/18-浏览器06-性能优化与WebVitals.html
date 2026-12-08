@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="LCP、INP、CLS 三大核心指标分别测什么？关键渲染路径优化、preload/prefetch/preconnect 的区别、requestIdleCallback 为什么不能用来做紧急任务，手写基于 IntersectionObserver 的图片懒加载与骨架屏时序。">
+<title>浏览器深入系列 06：性能优化与 Web Vitals · JS·TS 与浏览器深入系列</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">JS</span><span>JS·TS 与浏览器深入系列</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../js-ts/index.html">JS·TS 深入系列</a><a href="../browser/index.html">浏览器深入系列</a><a href="../engine/index.html">引擎深入系列</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../browser/index.html">浏览器深入系列</a> / 浏览器深入系列 06：性能优化与 Web Vitals</div>
+  <div class="article-head">
+    <span class="badge blue">进阶</span>
+    <h1>浏览器深入系列 06：性能优化与 Web Vitals</h1>
+    <p class="digest">LCP、INP、CLS 三大核心指标分别测什么？关键渲染路径优化、preload/prefetch/preconnect 的区别、requestIdleCallback 为什么不能用来做紧急任务，手写基于 IntersectionObserver 的图片懒加载与骨架屏时序。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#开场-面试官问-首屏慢怎么优化-怎么答才不像背书">开场：面试官问「首屏慢怎么优化」，怎么答才不像背书</a><a href="#一-度量先行-web-vitals-三大核心指标">一、度量先行：Web Vitals 三大核心指标</a><a href="#二-加载阶段-lcp-的三个抓手">二、加载阶段：LCP 的三个抓手</a><a href="#三-稳定阶段-cls-的防跳三板斧">三、稳定阶段：CLS 的防跳三板斧</a><a href="#四-交互阶段-长任务治理">四、交互阶段：长任务治理</a><a href="#五-手写-intersectionobserver-图片懒加载">五、手写：IntersectionObserver 图片懒加载</a><a href="#六-面试高频">六、面试高频</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h2 id="开场-面试官问-首屏慢怎么优化-怎么答才不像背书">开场：面试官问「首屏慢怎么优化」，怎么答才不像背书</h2>
+<p>大多数人的答案是罗列：压缩图片、CDN、懒加载、代码分包……都对，但一听就是背的。<strong>有体系感的回答是一个漏斗</strong>：</p>
+<blockquote>首先定义「慢」（Web Vitals 指标）→ 定位慢在哪个阶段（加载？解析？交互？）→ 按阶段对症下药。</blockquote>
+<p>这一篇就按这个漏斗组织：先建立度量体系，再逐层给手段。</p>
+<h2 id="一-度量先行-web-vitals-三大核心指标">一、度量先行：Web Vitals 三大核心指标</h2>
+<p>Google 官方定义的用户体验三指标（2024 年起 FID 已被 INP 取代）：</p>
+<div class="table-wrap"><table><thead><tr><th>指标</th><th>全称</th><th>测什么</th><th>及格线</th></tr></thead><tbody><tr><td><strong>LCP</strong></td><td>Largest Contentful Paint</td><td>最大内容元素渲染完成的时间（通常是首屏大图/大标题）</td><td>≤ 2.5s</td></tr><tr><td><strong>INP</strong></td><td>Interaction to Next Paint</td><td>全程所有交互（点击/输入）从触发到下一次画面更新的最差延迟</td><td>≤ 200ms</td></tr><tr><td><strong>CLS</strong></td><td>Cumulative Layout Shift</td><td>整个生命周期内累积的布局偏移分数（内容「跳来跳去」的程度）</td><td>≤ 0.1</td></tr></tbody></table></div>
+<p>三个指标分别对应体验的三个维度：<strong>加载（LCP）、交互（INP）、稳定（CLS）</strong>。</p>
+<p>在代码里拿到这些值：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// LCP：PerformanceObserver 监听专用条目
+new PerformanceObserver((list) =&gt; {
+  const entries = list.getEntries()
+  console.log('LCP 候选元素:', entries.at(-1).element, entries.at(-1).startTime)
+}).observe({ type: 'largest-contentful-paint', buffered: true })
+
+// CLS 的布局偏移来源：startTime + sources 能定位「谁把内容挤跑了」
+new PerformanceObserver((list) =&gt; {
+  for (const e of list.getEntries()) console.log('偏移源:', e.sources)
+}).observe({ type: 'layout-shift', buffered: true })</code></pre></div>
+<p>INP 差的根因几乎都是<strong>主线程长任务</strong>（&gt;50ms 的同步 JS），这决定了交互优化的主战场。</p>
+<h2 id="二-加载阶段-lcp-的三个抓手">二、加载阶段：LCP 的三个抓手</h2>
+<p><strong>抓手一：关键资源优先</strong>。资源提示三件套的区别，一句话说清：</p>
+<div class="code-block"><div class="code-lang">html</div><pre><code class="language-xml">&lt;link rel="preconnect" href="https://cdn.com"&gt;      &lt;!-- 只提前握手：DNS+TCP+TLS --&gt;
+&lt;link rel="preload" as="image" href="hero.png"&gt;     &lt;!-- 高优先级提前加载「本页必需」 --&gt;
+&lt;link rel="prefetch" as="script" href="next.js"&gt;    &lt;!-- 空闲时低优先级加载「下页可能用」 --&gt;</code></pre></div>
+<p>LCP 考点：<strong>给 LCP 元素（首屏大图）加 <code class="inline">preload</code> + <code class="inline">fetchpriority="high"</code></strong>，让它和 CSS 并行抢占带宽，而不是等 CSS 解析完才被发现。</p>
+<p><strong>抓手二：别让 JS 挡路</strong>。渲染篇讲过时序，落到实践：</p>
+<div class="code-block"><div class="code-lang">html</div><pre><code class="language-xml">&lt;link rel="stylesheet" href="app.css"&gt;          &lt;!-- 首屏 CSS 必须同步 --&gt;
+&lt;script defer src="app.js"&gt;&lt;/script&gt;            &lt;!-- JS 全部 defer --&gt;
+&lt;script type="module" src="entry.js"&gt;&lt;/script&gt;  &lt;!-- module 天然 defer --&gt;</code></pre></div>
+<p><strong>抓手三：减小关键路径</strong>。代码分割（路由级动态 <code class="inline">import()</code>）、首屏图片用现代格式（AVIF/WebP）并 <code class="inline">loading="eager"</code>+尺寸明确、字体 <code class="inline">font-display: swap</code>。</p>
+<h2 id="三-稳定阶段-cls-的防跳三板斧">三、稳定阶段：CLS 的防跳三板斧</h2>
+<p>CLS 的每一条几乎都源于「<strong>浏览器不知道元素尺寸</strong>」：</p>
+<ol>
+<li><strong>图片/视频永远写宽高或 <code class="inline">aspect-ratio</code></strong>：<code class="inline">&lt;img width height&gt;</code> 或 CSS <code class="inline">aspect-ratio</code>，让浏览器在图片到达前就预留空间；</li>
+<li><strong>动态插入的内容不挤占已有内容</strong>：轮播位、弹层用固定尺寸容器或 <code class="inline">position</code> 脱流，别用「追加元素把下面的内容推下去」的实现；</li>
+<li><strong>字体加载期间用 <code class="inline">font-display: swap</code> + 尺寸接近的回退字体</strong>，减少文字回流跳变。</li>
+</ol>
+<h2 id="四-交互阶段-长任务治理">四、交互阶段：长任务治理</h2>
+<p>INP 的公式是 <code class="inline">交互触发 → 输入延迟 + 事件处理 + 渲染</code>。事件处理太长、或主线程被别的长任务占用，都会拉高 INP。两个标准工具：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 1) requestAnimationFrame：下一帧渲染前执行，适合视觉更新
+function updateUI() {
+  requestAnimationFrame(() =&gt; {
+    box.style.transform = 'translateX(100px)'
+  })
+}
+
+// 2) requestIdleCallback：浏览器空闲时执行（有 deadline 保底），适合低优先级任务
+requestIdleCallback(
+  (deadline) =&gt; {
+    // deadline.timeRemaining() &gt; 0 期间干点不紧急的活：预取、打点、清理
+    while (deadline.timeRemaining() &gt; 5) doLowPriorityWork()
+  },
+  { timeout: 2000 }, // 保底：最多 2s 后强制执行
+)</code></pre></div>
+<p><strong>rAF 与 rIC 的分工</strong>要分清：rAF 是「下一帧渲染前，必须做」（对齐渲染时钟，掉帧敏感）；rIC 是「空闲了再说，别耽误正事」（不保证及时性，<strong>绝不能放紧急任务</strong>）。Safari 至今不支持 rIC，生产要写 fallback（setTimeout 粗略模拟）。</p>
+<p>把长任务切片是另一个大招——<strong>用 <code class="inline">scheduler.yield()</code> / <code class="inline">setTimeout(0)</code> 把 100ms 的大活拆成若干 &lt;50ms 的小活</strong>，中间让出主线程给渲染和输入：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">async function bigTask() {
+  for (let i = 0; i &lt; 10; i++) {
+    doChunk(i)
+    await new Promise((r) =&gt; setTimeout(r, 0)) // 每 chunk 让出一次主线程
+  }
+}</code></pre></div>
+<h2 id="五-手写-intersectionobserver-图片懒加载">五、手写：IntersectionObserver 图片懒加载</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function lazyLoadImages(root = document) {
+  const io = new IntersectionObserver(
+    (entries) =&gt; {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const img = entry.target
+        img.src = img.dataset.src          // 真实地址替换占位
+        io.unobserve(img)                  // 加载一次后停止观察
+      }
+    },
+    { rootMargin: '200px' },               // 提前 200px 预载，滚动到位时图已就绪
+  )
+  root.querySelectorAll('img[data-src]').forEach((img) =&gt; io.observe(img))
+  return io
+}</code></pre></div>
+<p>要点：</p>
+<ol>
+<li><strong>占位与真实地址分离</strong>：HTML 里 <code class="inline">src</code> 放占位图，真实地址放 <code class="inline">data-src</code>，进入视口再交换；</li>
+<li><strong><code class="inline">rootMargin</code> 预加载缓冲</strong>是体验关键——不加它，用户每次都看到「图片逐渐出现」；</li>
+<li>相比监听 scroll + <code class="inline">getBoundingClientRect</code> 的旧方案：IO 是浏览器在合成线程判断相交，<strong>不触发强制同步布局</strong>，天然高性能（这正是渲染篇读写问题的正面示例）。</li>
+</ol>
+<p>配套：骨架屏的正确时序——骨架元素与真实内容<strong>同位置同尺寸</strong>（否则骨架→内容切换本身就是 CLS），内容就绪后一次替换。</p>
+<h2 id="六-面试高频">六、面试高频</h2>
+<div class="table-wrap"><table><thead><tr><th>题目</th><th>一句话答法</th></tr></thead><tbody><tr><td>Web Vitals 三指标及及格线</td><td>LCP≤2.5s（加载）、INP≤200ms（交互）、CLS≤0.1（布局稳定）</td></tr><tr><td>preload 和 prefetch 的区别</td><td>preload 高优先级加载本页必需资源；prefetch 空闲时低优先级预取下一页资源</td></tr><tr><td>rAF 和 rIC 的区别</td><td>rAF 下一帧渲染前同步执行（视觉更新）；rIC 空闲时执行（低优先级任务，不保时效）</td></tr><tr><td>图片懒加载的实现要点</td><td>IO 观察占位图，进入视口交换 data-src；rootMargin 提前缓冲；用后 unobserve</td></tr><tr><td>CLS 常见成因与治理</td><td>元素无预留尺寸导致加载后跳变；图片写宽高、动态内容脱流、字体 swap</td></tr><tr><td>INP 差怎么排查</td><td>Performance 面板找 &gt;50ms 长任务与事件处理耗时；长任务切片、避免强制同步布局</td></tr><tr><td>首屏优化的体系化回答</td><td>定义指标 → 定位阶段（加载/解析/交互）→ LCP 抓资源优先级、INP 抓长任务、CLS 抓尺寸预留</td></tr></tbody></table></div>
+<h2 id="小结">小结</h2>
+<ol>
+<li>性能优化的第一原则是度量先行：LCP 管加载、INP 管交互、CLS 管稳定，先定义慢再谈优化；</li>
+<li>LCP 三抓手：LCP 元素 preload+高优先级、JS 全 defer、关键路径瘦身；</li>
+<li>INP 的主战场是长任务：&gt;50ms 就切片，rAF 管视觉、rIC 管空闲活，分工别搞混；</li>
+<li>CLS 的本质是「浏览器不知道尺寸」：图片写宽高、动态内容脱流、骨架屏同尺寸。</li>
+</ol>
+<p>下一篇是浏览器侧的最后一块硬骨头：安全。同源策略到底防住了什么没防住什么，XSS 和 CSRF 为什么是两种完全不同的攻击，CSP 怎么一招拦截大部分注入。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 交互 Demo：图片懒加载与 CLS 布局偏移</h2><a class="demo-open" href="../demos/18-perf.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/18-perf.html" title="交互 Demo：图片懒加载与 CLS 布局偏移" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../browser/17-浏览器05-渲染管线.html">← 浏览器深入系列 05：渲染管线</a>
+    <a class="next" href="../browser/19-浏览器07-浏览器安全.html">浏览器深入系列 07：浏览器安全 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>JS·TS 与浏览器深入系列 · 持续更新</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>
